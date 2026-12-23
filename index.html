@@ -1,0 +1,1783 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Lắp Tên Lửa</title>
+<meta name="claude:search" content="Lắp Tên Lửa là game giải đố vật lý màn hình dọc: kéo các động cơ có lực khác nhau gắn vào chốt bên hông hoặc trên thân tên lửa nhiều tầng, bấm Phóng rồi xem nó bay tự động lên chạm ngôi sao, ăn thêm sao phụ và né thiên thạch. Lắp lệch hai bên thì tên lửa bay cong, mỗi tầng dùng chung một bình nhiên liệu và tách ra khi cạn. Rocket building puzzle game, canvas, nền dải ngân hà tối và mặt đất nâu.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0d1c; overflow: hidden; }
+  body { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  canvas { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: block; touch-action: none; }
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Game lắp tên lửa"></canvas>
+<script>
+// ===================== LÕI VẬT LÝ (không phụ thuộc giao diện) =====================
+// Đơn vị: 1 đơn vị thế giới = 1 "mét" hiển thị. Trục y hướng lên, mặt đất ở y = 0.
+// Góc th = 0 là thẳng đứng, th > 0 là nghiêng sang phải.
+const C = {
+  SEG_H: 110,      // chiều cao khúc A (khúc B to hơn 10%, khúc C to hơn 20%, cả ngang lẫn dọc)
+  NOSE_H: 110,     // chiều cao mũi
+  BODY_W: 60,      // bề rộng khúc A
+  STAND_H: 70,     // bệ phóng nâng đáy thân khỏi mặt đất
+  ENG_Y: 38,       // độ cao tâm động cơ tính từ đáy khúc A (thấp: họng xả ló xuống dưới mép khúc)
+  G: 520,          // trọng lực
+  PW: 98000,       // năng lượng mỗi giây mà 1 điểm "Lực" bơm vào tên lửa (không còn khối lượng)
+  V0: 160,         // dưới tốc độ này lực đẩy không tăng thêm nữa (để lúc rời bệ không bị vô cực)
+  ROT: 1.3,        // gia tốc quay (rad/s²) cho mỗi 1 điểm Lực chênh lệch giữa hai bên
+  KD: 3.0,         // giảm chấn quay (để lệch thành bay cong thay vì xoay tít)
+  KW: 5.0,         // "đuôi lái": lực kéo mũi quay về hướng đang bay (lệch quá 3 điểm Lực thì hết giữ nổi, tên lửa lộn vòng)
+  KL: 1.4,         // lực nâng: hướng bay bị bẻ dần theo hướng mũi, nên lắp lệch ở tầng nào cũng bẻ lái được
+  V_AERO: 200,     // dưới tốc độ này hai lực trên yếu dần (lúc mới rời bệ)
+  BURN: 1.2,       // số giây cháy của 1 khúc, không phụ thuộc loại khúc hay gắn động cơ gì
+  SEP_DELAY: 0.16, // khoảng nghỉ giữa tách tầng và tầng kế tiếp nổ máy
+  MISSILE_RANGE: 520,  // rocket phá đá tự phóng khi mũi tên lửa cách mép thiên thạch dưới ngần này
+  MISSILE_LANE: 46,    // ...và thiên thạch nằm chắn trên hướng đang bay (lệch khỏi đường bay không quá bán kính + ngần này)
+  MISSILE_DELAY: 0.45, // ...và đã rời bệ được ít nhất ngần này giây (không bắn ngay lúc vừa phóng)
+  ROCK_DEPTH: 26       // tên lửa phải cắm sâu vào thiên thạch ngần này mới nổ (chóp mũi: gấp rưỡi)
+};
+
+// Các loại động cơ. Mỗi giây cháy, một động cơ bơm vào tên lửa một lượng năng lượng đúng bằng Lực của nó,
+// nên tổng năng lượng (và độ cao tối đa khi bay thẳng) chỉ phụ thuộc tổng Lực x thời gian cháy,
+// không phụ thuộc động cơ nào gắn ở tầng nào
+const ENGINES = [
+  { name: 'Tí hon', power: 1,  h: 50, w: 18, col: '#ffd23f', dark: '#d9a400' },
+  { name: 'Nhỏ',    power: 2, h: 58, w: 20, col: '#ffa630', dark: '#d97b00' },
+  { name: 'Vừa',    power: 3, h: 66, w: 22, col: '#ff7a2f', dark: '#cf4d08' },
+  { name: 'Mạnh',   power: 4, h: 74, w: 24, col: '#f2453d', dark: '#b81f1a' },
+  { name: 'Khủng',  power: 6, h: 84, w: 27, col: '#c2338b', dark: '#8a1560' },
+  // Ống phóng rocket phá đá: gắn vào chốt như động cơ nhưng không có lực đẩy (viết 'M' trong danh sách engines của màn)
+  { name: 'Rocket phá đá', power: 0, h: 66, w: 20, missile: true }
+];
+const MISSILE = ENGINES.length - 1;
+
+// Ba loại khúc thân. Mỗi khúc có 1 hàng chốt, đánh số theo cột:
+//   -2 = hông trái, -1 = trên mặt thân bên trái, 0 = giữa thân, 1 = mặt thân bên phải, 2 = hông phải
+//   A: 3 chốt (-2, 0, 2)      B: to hơn 10%, 4 chốt (-2, -1, 1, 2)      C: to hơn 30%, 5 chốt (-2, -1, 0, 1, 2)
+// Khúc to không được nằm trên khúc bé. Cân lực tính theo tổng Lực bên trái trục và bên phải trục; chốt giữa không tính vào bên nào.
+const SEG_TYPES = {
+  A: { k: 1.0, cols: [-2, 0, 2], fx: 0 },
+  B: { k: 1.1, cols: [-2, -1, 1, 2], fx: 16.5 },
+  C: { k: 1.3, cols: [-2, -1, 0, 1, 2], fx: 26 }
+};
+function colSide(col) { return col < 0 ? 'L' : col > 0 ? 'R' : 'C'; }
+
+// Các màn chơi (LEVELS nằm cuối tệp). Mỗi màn:
+//   segs: các khúc từ dưới lên, tạo bằng SA(cột...), SB(cột...), SC(cột...) với các cột có chốt
+//   engines: Lực từng động cơ; thêm "c" là động cơ có khớp nối (gắn ở HÔNG thì mọc thêm 1 chốt phía ngoài)
+//   engines còn có thể chứa 'M': ống phóng rocket phá đá (mỗi thiên thạch chắn đường nên có 1 cái)
+//   starH, starX: vị trí sao chính;  bonus: [[x, y], ...] sao phụ
+//   blockers: [[x, y, bán kính], ...] thiên thạch nằm chắn trên đường thắng;  rocks: thiên thạch rải quanh cho sinh động
+//   burn: số giây cháy mỗi khúc (mặc định C.BURN);  sol: lời giải mẫu dùng cho công cụ kiểm tra
+function levelSetup(lv) {
+  let y = 0;
+  const segs = lv.segs.map((sg, i) => {
+    const t = SEG_TYPES[sg.type];
+    if (i > 0 && t.k > SEG_TYPES[lv.segs[i - 1].type].k) throw new Error('Khúc to không được nằm trên khúc bé');
+    for (const c of sg.slots) if (!t.cols.includes(c)) throw new Error('Khúc ' + sg.type + ' không có cột ' + c);
+    const o = { type: sg.type, k: t.k, hw: C.BODY_W * t.k / 2, h: Math.round(C.SEG_H * t.k), ey: Math.round(C.ENG_Y * t.k), fx: t.fx, y0: y, slots: sg.slots.slice() };
+    y += o.h;
+    return o;
+  });
+  // bề rộng phần nằm ngay phía trên (khúc kế tiếp, hoặc mũi: mũi luôn rộng bằng khúc A) để vát vai cho khớp
+  segs.forEach((sg, i) => { sg.topHw = segs[i + 1] ? segs[i + 1].hw : C.BODY_W / 2; });
+  const slots = [];
+  segs.forEach((sg, i) => sg.slots.forEach(col => slots.push({ stage: i, col })));
+  const engines = lv.engines.map(e => {
+    const str = String(e), power = parseInt(str, 10);
+    if (str === 'M') return { type: MISSILE, conn: false };
+    return { type: ENGINES.findIndex(x => x.power === power), conn: /c$/.test(str) };
+  });
+  // thứ tự trong khay: Lực tăng dần (cùng Lực thì cái có khớp nối đứng sau), ống phóng rocket xếp cuối
+  engines.sort((a, b) => (a.type - b.type) || (a.conn - b.conn));
+  return {
+    stages: segs.length, segs, bodyH: y, noseH: C.NOSE_H, slots, engines,
+    bonus: (lv.bonus || []).map(b => ({ x: b[0], y: b[1] })),
+    // thiên thạch: các viên chắn đường (blockers) đứng trước, rồi tới các viên rải quanh cho sinh động (rocks)
+    rocks: (lv.blockers || []).concat(lv.rocks || []).map(r => ({ x: r[0], y: r[1], r: r[2] }))
+  };
+}
+
+function massProps(sim) {
+  // Tâm quay (tính từ đáy tầng 1) của phần còn gắn liền: điểm giữa đoạn thân từ khúc cur tới chóp mũi
+  const y0 = sim.cur < sim.n ? sim.segs[sim.cur].y0 : sim.bodyH;
+  return { yc: (y0 + sim.bodyH + sim.noseH) / 2 };
+}
+
+// list: các động cơ của 1 tầng, mỗi cái {type, col, side:'L'|'C'|'R', depth, conn, lx}
+// Độ lệch tính theo TỔNG LỰC mỗi bên trục thân (xa hay gần trục đều tính như nhau; chốt giữa không gây lệch)
+function stageStats(list) {
+  let power = 0, pl = 0, pr = 0;
+  let count = 0;
+  for (const en of list) {
+    const e = ENGINES[en.type];
+    if (e.missile) continue;   // ống phóng rocket không phải động cơ
+    count++; power += e.power;
+    if (en.side === 'L') pl += e.power;
+    if (en.side === 'R') pr += e.power;
+  }
+  return { power, count, pl, pr, pw: power * C.PW, rot: (pr - pl) * C.ROT };
+}
+
+// Vị trí tâm động cơ trong khung tên lửa (gốc = đáy tầng 1, y hướng lên). sg = khúc thân nó gắn vào
+function engineLocal(en, sg) {
+  const e = ENGINES[en.type];
+  let lx = en.lx;
+  if (lx == null) lx = Math.abs(en.col) === 2 ? Math.sign(en.col) * (sg.hw + 1 + e.w / 2) : en.col * sg.fx;
+  return { lx, ly: sg.y0 + sg.ey };
+}
+
+// level: kết quả levelSetup + {starH, starX, starR, bonusR, burn, boundX, boundY}; loadout: mảng theo tầng, mỗi tầng là list động cơ
+function newSim(level, loadout) {
+  const n = level.stages;
+  const fuelOf = i => level.burn || C.BURN;   // "nhiên liệu" = số giây cháy còn lại
+  const sim = {
+    n, loadout, segs: level.segs, bodyH: level.bodyH, noseH: level.noseH,
+    bonus: (level.bonus || []).map(b => ({ x: b.x, y: b.y, got: false })), bonusR: level.bonusR || 28, bonusGot: 0,
+    rocks: (level.rocks || []).map(r => ({ x: r.x, y: r.y, r: r.r, dead: false, targeted: false })),   // bản sao riêng: mỗi lần phóng thiên thạch lại nguyên vẹn
+    shots: [], liftT: 0,
+    st: loadout.map(s => stageStats(s)),
+    fuel: loadout.map((s, i) => fuelOf(i)),
+    fuelMax: loadout.map((s, i) => fuelOf(i)),
+    cur: 0, fire: -1, mp: null,   // cur = khúc dưới cùng còn gắn; fire = khúc đang (hoặc sắp) nổ máy
+    x: 0, y: 0, vx: 0, vy: 0, th: 0, om: 0,
+    lifted: false, phase: 'burn', sepT: 0, coastT: 0, fallT: 0, padT: 0, t: 0,
+    firing: false, result: null, reason: null, dead: false, exploded: false,
+    debris: [], events: [], seed: 12345,
+    starX: level.starX || 0, starH: level.starH, starR: level.starR || 45, cx: level.viewCx || 0,
+    boundX: level.boundX || 700, boundY: level.boundY || (level.starH + 400),
+    maxY: 0, minD: Infinity
+  };
+  if (!sim.st.some(s => s.count)) return null;
+  sim.mp = massProps(sim);
+  sim.x = 0; sim.y = C.STAND_H + sim.mp.yc;
+  // Các tầng dưới không gắn động cơ thì bỏ lại bệ, bay từ tầng thấp nhất có động cơ
+  // Các khúc dưới cùng hoàn toàn trống (không động cơ, không ống phóng) thì bỏ lại bệ
+  while (sim.cur < n - 1 && !sim.st[sim.cur].count && !podsLeft(sim, sim.cur)) separate(sim);
+  sim.fire = nextFire(sim);
+  if (sim.fire < 0) return null;
+  return sim;
+}
+
+// Khúc i còn ống phóng rocket chưa bắn không?
+function podsLeft(sim, i) { return sim.loadout[i].some(en => ENGINES[en.type].missile && !en.fired); }
+// Khúc sẽ nổ máy tiếp theo: khúc thấp nhất còn gắn mà có động cơ và còn nhiên liệu.
+// Các khúc nằm dưới nó (chỉ có ống phóng rocket) không tự rơi: chúng được kéo theo cho tới khi rocket bắn xong
+function nextFire(sim) {
+  for (let i = sim.cur; i < sim.n; i++) if (sim.st[i].count && sim.fuel[i] > 0) return i;
+  return -1;
+}
+// Thả các khúc dưới cùng đã hết việc: không có động cơ và không còn rocket nào chưa bắn
+function dropSpent(sim) {
+  while (sim.lifted && sim.cur < sim.n && sim.cur !== sim.fire && !sim.st[sim.cur].count && !podsLeft(sim, sim.cur)) separate(sim);
+}
+
+function simRand(sim) {
+  sim.seed = (sim.seed * 1103515245 + 12345) & 0x7fffffff;
+  return sim.seed / 0x7fffffff;
+}
+
+function simOrigin(sim) {
+  // Vị trí "đáy tầng 1" quy ước của khung tên lửa trong thế giới
+  const ux = Math.sin(sim.th), uy = Math.cos(sim.th);
+  return { x: sim.x - ux * sim.mp.yc, y: sim.y - uy * sim.mp.yc, ux, uy };
+}
+
+// Tạo 1 mảnh rời tại vị trí (lx, ly) trong khung tên lửa, mang theo vận tốc của tên lửa tại điểm đó
+function spawnPiece(sim, o, lx, ly, extra, fixed) {
+  const rx = Math.cos(sim.th), ry = -Math.sin(sim.th);
+  const px = o.x + rx * lx + o.ux * ly, py = o.y + ry * lx + o.uy * ly;
+  const ax = px - sim.x, ay = py - sim.y;
+  const d = Object.assign({
+    x: px, y: py, th: sim.th, fixed,
+    vx: fixed ? 0 : sim.vx + sim.om * ay, vy: fixed ? 0 : sim.vy - sim.om * ax, om: fixed ? 0 : sim.om
+  }, extra);
+  sim.debris.push(d);
+  return d;
+}
+// Thả khúc thân stage cùng các động cơ của nó thành mảnh rời. kick(d, en): cộng thêm vận tốc văng cho từng mảnh
+function dropStage(sim, o, stage, fixed, kick) {
+  const sg = sim.segs[stage];
+  const seg = spawnPiece(sim, o, 0, sg.y0 + sg.h / 2, { kind: 'seg', stage }, fixed);
+  if (!fixed) kick(seg, null);
+  for (const en of sim.loadout[stage]) {
+    const p = engineLocal(en, sg);
+    const d = spawnPiece(sim, o, p.lx, p.ly, { kind: 'eng', type: en.type, conn: en.conn, side: en.side, face: Math.abs(en.col) !== 2, fired: !!en.fired }, fixed);
+    if (!fixed) kick(d, en);
+  }
+  return seg;
+}
+
+function separate(sim) {
+  // Tách tầng sim.cur: thân tầng và từng động cơ của nó văng ra thành các mảnh rơi tự do
+  const o = simOrigin(sim);
+  const rx = Math.cos(sim.th), ry = -Math.sin(sim.th);
+  const fixed = !sim.lifted;
+  const seg = dropStage(sim, o, sim.cur, fixed, (d, en) => {
+    // Chốt nổ ở chỗ nối: thổi ngược phần bị tháo về phía đuôi, gần như triệt hết đà bay lên của nó
+    const va = d.vx * o.ux + d.vy * o.uy, blast = Math.max(0, va) * 0.8 + 200 + simRand(sim) * 120;
+    d.vx -= o.ux * blast; d.vy -= o.uy * blast;
+    if (!en) { d.om += sim.cur % 2 ? 1.2 : -1.2; return; }
+    const dir = en.side === 'L' ? -1 : en.side === 'R' ? 1 : (simRand(sim) < 0.5 ? -1 : 1);
+    const k = (d.face ? 70 : 150) + simRand(sim) * 170 + (en.depth || 0) * 90;
+    const back = 40 + simRand(sim) * 160;
+    d.vx += rx * dir * k - o.ux * back;
+    d.vy += ry * dir * k - o.uy * back;
+    d.om += dir * (3 + simRand(sim) * 6);
+  });
+  const sgD = sim.segs[sim.cur], jy = sgD.y0 + sgD.h;   // chỗ nối với phần còn lại
+  sim.events.push({ type: 'sep', x: o.x + o.ux * jy, y: o.y + o.uy * jy, ux: o.ux, uy: o.uy, vx: sim.vx, vy: sim.vy, fixed });
+  sim.cur++;
+  const mp = massProps(sim);
+  const nx = o.x + o.ux * mp.yc, ny = o.y + o.uy * mp.yc;
+  const r2x = nx - sim.x, r2y = ny - sim.y;
+  sim.vx += sim.om * r2y; sim.vy -= sim.om * r2x;
+  sim.x = nx; sim.y = ny; sim.mp = mp;
+}
+
+// Đâm thiên thạch: tên lửa vỡ tung thành các mảnh (các khúc còn lại, động cơ của chúng và mũi).
+// Mảnh nào cũng bị hất ra xa khỏi thiên thạch rồi rơi, nảy và chạm đất như các mảnh tách tầng bình thường
+function breakUp(sim, rock) {
+  const o = simOrigin(sim);
+  const kick = d => {
+    let nx = d.x - rock.x, ny = d.y - rock.y; const len = Math.hypot(nx, ny) || 1; nx /= len; ny /= len;
+    const k = 160 + simRand(sim) * 260, a = (simRand(sim) - 0.5) * 1.6;
+    d.vx = d.vx * 0.35 + (nx * Math.cos(a) - ny * Math.sin(a)) * k;
+    d.vy = d.vy * 0.35 + (nx * Math.sin(a) + ny * Math.cos(a)) * k;
+    d.om += (simRand(sim) - 0.5) * 12;
+  };
+  for (let i = sim.cur; i < sim.n; i++) dropStage(sim, o, i, false, kick);
+  kick(spawnPiece(sim, o, 0, sim.bodyH + sim.noseH * 0.4, { kind: 'nose' }, false));
+  sim.cur = sim.n;
+}
+
+function burnout(sim) {
+  const f = sim.fire;
+  sim.firing = false;
+  sim.events.push({ type: 'burnout', stage: f });
+  // Khúc vừa cháy hết tách ra, kéo theo mọi khúc còn treo bên dưới nó (kể cả khúc sát mũi: chỉ còn mũi bay tiếp)
+  while (sim.cur <= f) separate(sim);
+  sim.fire = -1;
+  dropSpent(sim);
+  sim.fire = nextFire(sim);
+  if (sim.fire < 0) sim.phase = 'coast';
+  else { sim.phase = 'sep'; sim.sepT = C.SEP_DELAY; }
+}
+
+function distPointSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  let t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+
+function stepDebris(sim, dt) {
+  for (const d of sim.debris) {
+    if (d.fixed) continue;
+    d.vy -= C.G * dt;
+    d.x += d.vx * dt; d.y += d.vy * dt; d.th += d.om * dt;
+    const rad = d.kind === 'eng' ? ENGINES[d.type].w / 2 : d.kind === 'seg' ? sim.segs[d.stage].hw : d.kind === 'chunk' ? d.r : C.BODY_W / 2;
+    for (const r of sim.rocks) {
+      if (r.dead) continue;
+      // nảy khỏi thiên thạch
+      const dx = d.x - r.x, dy = d.y - r.y, dist = Math.hypot(dx, dy) || 1, lim = r.r + rad;
+      if (dist >= lim) continue;
+      // bộ phận của tên lửa đâm vào thiên thạch: nổ rồi biến mất (chỉ mảnh đá vỡ mới nảy ra)
+      if (d.kind !== 'chunk') { d.gone = true; sim.events.push({ type: 'boom', x: d.x, y: d.y, kind: d.kind, r: rad }); break; }
+      const nx = dx / dist, ny = dy / dist, vn = d.vx * nx + d.vy * ny;
+      d.x = r.x + nx * lim; d.y = r.y + ny * lim;
+      if (vn < 0) { d.vx -= 1.45 * vn * nx; d.vy -= 1.45 * vn * ny; d.om = -d.om * 0.6 + (simRand(sim) - 0.5) * 4; }
+    }
+    if (d.gone) continue;
+    if (d.y <= rad) {
+      // bộ phận của tên lửa đập đất: nổ rồi biến mất; mảnh đá vỡ thì nằm lại
+      if (d.kind !== 'chunk') { d.gone = true; sim.events.push({ type: 'boom', x: d.x, y: rad, kind: d.kind, r: rad, ground: true }); continue; }
+      d.y = rad; d.fixed = true; d.landed = true;
+      sim.events.push({ type: 'land', x: d.x, y: 0, kind: d.kind });
+    }
+  }
+  if (sim.debris.some(d => d.gone)) sim.debris = sim.debris.filter(d => !d.gone);
+}
+// Tên lửa đâm thiên thạch hoặc đập đất: từng bộ phận còn gắn (các khúc, mũi) nổ tại chỗ rồi biến mất
+function boomParts(sim) {
+  const o = simOrigin(sim);
+  for (let i = sim.cur; i < sim.n; i++) {
+    const sg = sim.segs[i], l = sg.y0 + sg.h / 2;
+    sim.events.push({ type: 'boom', x: o.x + o.ux * l, y: Math.max(0, o.y + o.uy * l), kind: 'seg', r: sg.hw });
+  }
+  const l = sim.bodyH + sim.noseH * 0.4;
+  sim.events.push({ type: 'boom', x: o.x + o.ux * l, y: Math.max(0, o.y + o.uy * l), kind: 'nose', r: C.BODY_W / 2 });
+}
+
+// Rocket phá đá: ống phóng còn gắn trên tên lửa sẽ tự bắn khi có thiên thạch chắn phía trước trong tầm,
+// quả rocket lao thật nhanh tới và phá vỡ thiên thạch đó thành mảnh vụn. Mỗi ống bắn 1 lần, mỗi thiên thạch nhận 1 quả
+function stepMissiles(sim, dt, o, tx, ty) {
+  const sp = Math.hypot(sim.vx, sim.vy);
+  if (sim.lifted && !sim.dead && sp > 1 && sim.t - sim.liftT > C.MISSILE_DELAY) {
+    const dx = sim.vx / sp, dy = sim.vy / sp, rx = Math.cos(sim.th), ry = -Math.sin(sim.th);
+    for (let i = sim.cur; i < sim.n; i++) for (const en of sim.loadout[i]) {
+      if (!ENGINES[en.type].missile || en.fired) continue;
+      let best = null, bd = C.MISSILE_RANGE;
+      for (const r of sim.rocks) {
+        if (r.dead || r.targeted) continue;
+        const qx = r.x - tx, qy = r.y - ty, along = qx * dx + qy * dy;
+        if (along <= 0) continue;                                             // thiên thạch đã ở phía sau
+        if (Math.abs(qx * dy - qy * dx) > r.r + C.MISSILE_LANE) continue;     // không nằm trên hướng đang bay
+        const dist = Math.hypot(qx, qy) - r.r;
+        if (dist < bd) { bd = dist; best = r; }
+      }
+      if (!best) continue;
+      en.fired = true; best.targeted = true;
+      const p = engineLocal(en, sim.segs[i]);
+      const x = o.x + rx * p.lx + o.ux * p.ly, y = o.y + ry * p.lx + o.uy * p.ly;
+      sim.shots.push({ x, y, vx: sim.vx, vy: sim.vy, rock: best, sp: sp + 900 });
+      sim.events.push({ type: 'shot', x, y });
+    }
+  }
+  for (let k = sim.shots.length - 1; k >= 0; k--) {
+    const s = sim.shots[k], r = s.rock;
+    s.sp = Math.min(4200, s.sp + 9000 * dt);
+    const qx = r.x - s.x, qy = r.y - s.y, dist = Math.hypot(qx, qy) || 1;
+    s.vx = qx / dist * s.sp; s.vy = qy / dist * s.sp;
+    if (dist <= r.r * 0.5 + s.sp * dt) {
+      // trúng: thiên thạch vỡ thành các mảnh vụn bay tung rồi rơi xuống
+      r.dead = true; sim.shots.splice(k, 1);
+      sim.events.push({ type: 'rockboom', x: r.x, y: r.y, r: r.r });
+      const n = 7;
+      for (let j = 0; j < n; j++) {
+        const a = j / n * Math.PI * 2 + simRand(sim) * 0.7, v = 140 + simRand(sim) * 320;
+        sim.debris.push({
+          kind: 'chunk', r: r.r * (0.2 + simRand(sim) * 0.16), seed: j + Math.floor(simRand(sim) * 50),
+          x: r.x + Math.cos(a) * r.r * 0.4, y: r.y + Math.sin(a) * r.r * 0.4, th: simRand(sim) * 6.28,
+          vx: Math.cos(a) * v + s.vx * 0.06, vy: Math.sin(a) * v + s.vy * 0.06 + 120, om: (simRand(sim) - 0.5) * 10, fixed: false
+        });
+      }
+    } else { s.x += s.vx * dt; s.y += s.vy * dt; }
+  }
+}
+
+function stepSim(sim, dt) {
+  if (sim.dead) { stepDebris(sim, dt); stepMissiles(sim, dt, null, 0, 0); return; }   // tên lửa không còn, nhưng các mảnh vẫn rơi và rocket đã bắn vẫn bay tiếp
+  sim.t += dt;
+  let acc = 0, rot = 0;   // acc: gia tốc đẩy dọc thân ở bước này
+  sim.firing = false;
+  if (sim.phase === 'sep') {
+    sim.sepT -= dt;
+    if (sim.sepT <= 0) { sim.phase = 'burn'; sim.events.push({ type: 'ignite', stage: sim.fire }); }
+  }
+  const mp = sim.mp;
+  if (sim.phase === 'burn') {
+    const st = sim.st[sim.fire];
+    // công suất không đổi: bay càng nhanh thì lực đẩy càng nhỏ, sao cho năng lượng nhận được mỗi giây là như nhau
+    acc = st.pw / Math.max(Math.hypot(sim.vx, sim.vy), C.V0); rot = st.rot; sim.firing = true;
+    sim.fuel[sim.fire] -= dt;
+  }
+  if (!sim.lifted && acc > C.G) { sim.lifted = true; sim.liftT = sim.t; sim.events.push({ type: 'liftoff' }); }
+  if (sim.lifted) {
+    const ux = Math.sin(sim.th), uy = Math.cos(sim.th);
+    sim.vx += acc * ux * dt;
+    sim.vy += (acc * uy - C.G) * dt;
+    // Khí động: sinA = sin(góc giữa mũi và hướng bay). Mũi bị kéo về hướng bay, còn hướng bay bị bẻ theo mũi
+    // (bẻ hướng chứ không làm mất tốc độ). Nhờ vậy lắp lệch tạo ra đường cong đều, và tắt máy thì mũi chúi theo quỹ đạo
+    const sp2 = Math.hypot(sim.vx, sim.vy);
+    let sinA = 0, gk = 0;
+    if (sp2 > 1) {
+      sinA = (ux * sim.vy - uy * sim.vx) / sp2; gk = Math.min(1, sp2 / C.V_AERO);
+      // lực bẻ lái chỉ có khi động cơ đang đẩy; hết lửa thì chỉ còn trọng lực, rơi đúng theo parabol (mũi không "lượn" được)
+      const dphi = (sim.firing ? C.KL : 0) * sinA * gk * dt, c = Math.cos(dphi), sn = Math.sin(dphi);
+      const vx = sim.vx * c + sim.vy * sn, vy = -sim.vx * sn + sim.vy * c;
+      sim.vx = vx; sim.vy = vy;
+    }
+    sim.om += (-rot - C.KW * sinA * gk - C.KD * sim.om) * dt;   // bên phải mạnh hơn thì mũi ngả sang trái
+    sim.x += sim.vx * dt; sim.y += sim.vy * dt; sim.th += sim.om * dt;
+  }
+  if (sim.phase === 'burn' && sim.fuel[sim.fire] <= 0) { sim.fuel[sim.fire] = 0; burnout(sim); }
+
+  stepDebris(sim, dt);
+
+  // Thắng / thua
+  const o = simOrigin(sim);
+  const bl = sim.cur < sim.n ? sim.segs[sim.cur].y0 : sim.bodyH, tl = sim.bodyH + sim.noseH;
+  const bx = o.x + o.ux * bl, by = o.y + o.uy * bl;
+  const tx = o.x + o.ux * tl, ty = o.y + o.uy * tl;
+  if (ty > sim.maxY) sim.maxY = ty;
+  const hitGround = sim.lifted && (by < 0 || ty < 0);
+  // Sao phụ: chạm vào là ăn (kể cả sau khi đã chạm sao chính, miễn tên lửa còn bay)
+  for (const b of sim.bonus) {
+    if (!b.got && distPointSeg(b.x, b.y, bx, by, tx, ty) < C.BODY_W / 2 + sim.bonusR) { b.got = true; sim.bonusGot++; sim.events.push({ type: 'bonus', x: b.x, y: b.y }); }
+  }
+  // Thiên thạch: đâm vào là nổ, tên lửa vỡ thành các mảnh rơi xuống. Nếu chưa chạm sao chính thì thua
+  stepMissiles(sim, dt, o, tx, ty);
+  dropSpent(sim);   // khúc chỉ có ống phóng: rocket bắn xong thì mới tách
+  for (const r of sim.rocks) {
+    if (r.dead) continue;
+    // Phải cắm vào đá một đoạn mới nổ: thân (phần rộng, tính tới nửa mũi) lấn vào ROCK_DEPTH,
+    // còn chóp mũi nhọn thì phải lút sâu hơn nữa (gấp rưỡi), để mũi vừa chạm mép chưa nổ ngay
+    const hl = sim.bodyH + sim.noseH * 0.45, hx = o.x + o.ux * hl, hy = o.y + o.uy * hl;
+    const ml = sim.bodyH + sim.noseH * 0.75, mx = o.x + o.ux * ml, my = o.y + o.uy * ml;
+    const hit = distPointSeg(r.x, r.y, bx, by, hx, hy) < r.r + C.BODY_W / 2 - C.ROCK_DEPTH
+      || Math.hypot(r.x - mx, r.y - my) < r.r + 17 - C.ROCK_DEPTH
+      || Math.hypot(r.x - tx, r.y - ty) < r.r - C.ROCK_DEPTH * 1.5;
+    if (hit) {
+      sim.events.push({ type: 'crash', x: (bx + tx) / 2, y: (by + ty) / 2 });
+      boomParts(sim);
+      sim.dead = true; sim.exploded = true; sim.firing = false;
+      if (!sim.result) { sim.result = 'fail'; sim.reason = 'rock'; sim.events.push({ type: 'fail', reason: 'rock' }); }
+      return;
+    }
+  }
+  if (!sim.result) {
+    const d = distPointSeg(sim.starX, sim.starH, bx, by, tx, ty);
+    if (d - C.BODY_W / 2 - sim.starR < sim.minD) sim.minD = d - C.BODY_W / 2 - sim.starR;   // lần tới gần sao nhất
+    if (d < C.BODY_W / 2 + sim.starR) { sim.result = 'win'; sim.events.push({ type: 'win' }); }
+    else if (hitGround) fail(sim, 'crash', true);
+    else if (Math.abs(sim.x - sim.cx) > sim.boundX || sim.y > sim.boundY) fail(sim, 'lost', true);
+    else if (!sim.lifted && sim.phase === 'burn') {
+      // Nổ máy mà không nhấc nổi khỏi bệ: báo thua sớm, khỏi chờ cháy hết bình
+      sim.padT += dt;
+      if (sim.padT > 1.2) fail(sim, 'nolift', true);
+    }
+    else if (sim.phase === 'coast') {
+      sim.coastT += dt;
+      if (!sim.lifted) { if (sim.coastT > 0.5) fail(sim, 'nolift', true); }
+      else if (sim.vy < 0 && ty < sim.starH - sim.starR - 60) { sim.fallT += dt; if (sim.fallT > 0.35) fail(sim, 'fuel', false); }   // đang rơi mà sao vàng còn ở phía trên
+    } else if (sim.t > 60) fail(sim, 'fuel', true);
+  } else if (hitGround) {
+    // Sau khi đã có kết quả (kể cả đã chạm sao), tên lửa vẫn bay tiếp rồi rơi xuống đất và nổ
+    sim.dead = true; sim.exploded = true; sim.events.push({ type: 'crash', x: (bx + tx) / 2, y: 0 });
+  } else if (Math.abs(sim.x - sim.cx) > sim.boundX * 3 || sim.y > sim.boundY * 3 || sim.t > 90) sim.dead = true;
+}
+
+function fail(sim, reason, dead) {
+  sim.result = 'fail'; sim.reason = reason;
+  if (reason === 'crash') { sim.dead = true; sim.exploded = true; sim.events.push({ type: 'crash', x: sim.x, y: 0 }); }
+  else if (dead) { sim.dead = true; sim.firing = false; }
+  sim.events.push({ type: 'fail', reason });
+}
+// Thông số hiển thị và va chạm của 1 màn (dùng chung cho game và công cụ thiết kế)
+//   viewTop, viewX: [trái, phải] (tuỳ chọn, do công cụ ghi): vùng mà đường bay mẫu đi qua, để khung nhìn bao trọn quỹ đạo phức tạp
+function levelParams(lv) {
+  const setup = levelSetup(lv);
+  let top = Math.max(lv.starH, lv.viewTop || 0), x0 = Math.min(-220, lv.starX || 0), x1 = Math.max(220, lv.starX || 0);
+  for (const b of setup.bonus) { top = Math.max(top, b.y); x0 = Math.min(x0, b.x); x1 = Math.max(x1, b.x); }
+  if (lv.viewX) { x0 = Math.min(x0, lv.viewX[0]); x1 = Math.max(x1, lv.viewX[1]); }
+  const viewCx = Math.round((x0 + x1) / 2), half = (x1 - x0) / 2;
+  // zoom tổng thể: vừa khít vùng bay của lời giải (đỉnh quỹ đạo cách mép trên ~300 px, hai bên chừa 100 px),
+  // để đường bay chiếm phần lớn bầu trời chứ không lọt thỏm giữa khoảng trống
+  const sOver = Math.min(2 / 3, 1100 / top, 440 / Math.max(1, half));
+  return Object.assign({}, lv, setup, {
+    sOver, viewCx, starR: 32 / sOver, bonusR: 20 / sOver,
+    boundX: 540 / sOver + 60, boundY: 1400 / sOver + 150
+  });
+}
+
+const SA = (...slots) => ({ type: 'A', slots });
+const SB = (...slots) => ({ type: 'B', slots });
+const SC = (...slots) => ({ type: 'C', slots });
+const LEVELS = [
+  // 1-5: làm quen: cân hai bên, chốt giữa, khớp nối, sao lệch, hai tầng
+  { segs: [SA(-2, 2)], starH: 1805, burn: 1.5, engines: [3, 3], sol: '-2=3 2=3' },
+  { segs: [SA(-2, 0, 2)], starH: 1700, burn: 1.2, engines: [2, 2, 4], sol: '-2=2 2=2 0=4' },
+  { segs: [SA(-2, 2)], starH: 1910, burn: 1.6, engines: [3, '2c', 1], sol: '-2=3 2=2c+1' },
+  { segs: [SA(-2, 0, 2)], starH: 2195, starX: 510, burn: 1.3, engines: [4, 3, 2], sol: '-2=3 2=2 0=4' },
+  { segs: [SA(-2, 0, 2), SA(0)], starH: 2440, burn: 1, engines: [3, 3, 2, 4], sol: '-2=3 2=3 0=2 | 0=4' },
+  // 6-7: sao phụ, khúc B
+  { segs: [SA(-2, 0, 2)], starH: 1950, burn: 1.4, bonus: [[0, 1030], [0, 1490]], engines: [2, 2, 3], sol: '-2=2 2=2 0=3' },
+  { segs: [SB(-2, -1, 1, 2)], starH: 2200, burn: 1.4, bonus: [[0, 1260], [0, 1780]], engines: [3, 1, 2, 2], sol: '-2=3 -1=1 1=2 2=2' },
+  // 8-9: thiên thạch chắn đường + rocket phá đá, khúc C
+  { segs: [SB(-2, -1, 1, 2)], starH: 1920, burn: 1.6, bonus: [[0, 845], [0, 1705]], blockers: [[0, 1295, 120]], rocks: [[305, 2115, 116], [-525, 2070, 94], [515, 705, 121], [-535, 700, 108], [485, 1575, 91], [-525, 1490, 118], [-265, 990, 114]], engines: [3, 2, 1, 'M'], sol: '-2=3 -1=M 1=2 2=1' },
+  { segs: [SC(-2, -1, 0, 1, 2)], starH: 3185, burn: 1.4, bonus: [[0, 1765], [0, 2555]], rocks: [[-315, 1685, 165], [730, 3210, 154], [-835, 3215, 148], [825, 910, 173], [780, 2090, 158], [-395, 2530, 164], [-845, 890, 196]], engines: [3, 1, 4, 2, 2], sol: '-2=3 -1=1 0=4 1=2 2=2' },
+  // 10-12: hai rồi ba tầng, bay cong, khớp nối, rocket đặt ở tầng nào cũng phải còn gắn lúc tới gần đá
+  { segs: [SB(-2, -1, 1, 2), SA(-2, 2)], starH: 2370, starX: 790, burn: 1.3, bonus: [[155, 1240], [555, 2100]], blockers: [[320, 1680, 142]], rocks: [[-325, 805, 150], [595, 2625, 145], [590, 775, 109], [1130, 1935, 142], [-450, 1580, 136]], engines: [2, 2, 3, 1, 1, 'M'], sol: '-2=2 -1=2 1=3 2=M | -2=1 2=1' },
+  { segs: [SC(-2, 0, 2), SA(-2, 2)], starH: 3085, burn: 1.3, bonus: [[0, 1320], [0, 2555]], blockers: [[0, 1910, 194]], rocks: [[-310, 3315, 168], [625, 875, 138], [-820, 915, 138], [825, 2920, 156], [-825, 2525, 159], [410, 3530, 139], [825, 1665, 156]], engines: [4, '3c', 1, 2, 2, 'M'], sol: '-2=4 0=M 2=3c+1 | -2=2 2=2' },
+  { segs: [SA(-2, 2), SA(0), SA(-2, 0, 2)], starH: 3005, burn: 1.2, bonus: [[0, 1460], [0, 2680]], blockers: [[0, 2195, 172]], rocks: [[300, 870, 138], [810, 3255, 168], [-805, 3265, 150], [-800, 1270, 152], [-35, 3555, 156], [825, 1670, 167], [-850, 2360, 176]], engines: [3, 3, 4, 1, 1, 'M'], sol: '-2=3 2=3 | 0=4 | -2=1 0=M 2=1' },
+  // 13-15: bay cong xuyên qua bãi thiên thạch, có màn cần 2 rocket ở 2 tầng khác nhau
+  { segs: [SC(-2, -1, 0, 2), SA(-2, 2)], starH: 2105, starX: 1330, burn: 1.1, bonus: [[210, 1105], [810, 1865]], blockers: [[455, 1495, 126]], rocks: [[955, 2295, 120], [-190, 965, 100], [545, 735, 98], [1275, 1580, 112], [260, 2140, 117], [-170, 1560, 120], [1425, 2480, 130]], engines: [3, 2, 3, 1, 1, 'M'], sol: '-2=3 -1=2 0=M 2=3 | -2=1 2=1' },
+  { segs: [SB(-2, -1, 1, 2), SA(-2, 0, 2)], starH: 3010, burn: 1.5, bonus: [[0, 1825], [0, 2730]], blockers: [[0, 1350, 170], [0, 2305, 170]], rocks: [[255, 3370, 146], [-850, 3235, 172], [835, 935, 152], [-860, 890, 188], [-860, 1945, 182], [785, 1890, 186], [730, 2705, 187]], engines: [3, 2, 1, 2, 2, 'M', 'M'], sol: '-2=3 -1=M 1=2 2=1 | -2=2 0=M 2=2' },
+  { segs: [SC(-2, -1, 2), SB(-2, 2), SA(0, 2)], starH: 3270, starX: 1040, burn: 1, bonus: [[220, 1680], [800, 2965]], blockers: [[515, 2450, 187]], rocks: [[-340, 1060, 196], [985, 3655, 185], [1035, 1210, 177], [1575, 2680, 173], [-580, 2220, 187], [-35, 3255, 176], [1710, 3665, 194]], engines: [3, 2, 4, 2, 2, 3, 'M'], sol: '-2=3 -1=2 2=4 | -2=2 2=2 | 0=3 2=M' },
+  // 16-20: quỹ đạo lớn chiếm gần hết bầu trời. Ba ngôi sao vạch ra đường bay; có màn sao vàng chỉ chạm được lúc đang rơi
+  { segs: [SA(-2, 0, 2)], starH: 900, starX: 1450, burn: 1.6, viewTop: 1940, viewX: [-220, 1730], bonus: [[150, 1110], [600, 1875]], rocks: [[1560, 645, 123], [1620, 1125, 127], [1165, 935, 133], [340, 2380, 119], [1455, 2245, 153], [-50, 1450, 125], [365, 780, 132]], engines: [2, 1, 3], sol: '-2=2 2=1 0=3' },
+  { segs: [SA(-2, 0, 2), SA(-2, 0, 2)], starH: 2820, starX: 1255, burn: 1.2, viewTop: 3140, bonus: [[0, 1520], [305, 2665]], rocks: [[520, 2305, 196], [-355, 990, 188], [1420, 3385, 184], [-160, 3435, 138], [850, 1070, 151], [-585, 2280, 153], [1605, 2195, 182]], engines: [2, 4, 2, 3, 1, 1], sol: '-2=2 0=4 2=2 | -2=3 0=1 2=1' },
+  { segs: [SB(-2, 1, 2), SA(-2, 0, 2)], starH: 1335, starX: -270, burn: 1.2, viewTop: 3010, viewX: [-680, 310], bonus: [[310, 1745], [155, 2870]], rocks: [[-305, 990, 156], [-520, 1590, 163], [-595, 1190, 165], [500, 3020, 178], [720, 1760, 189], [-870, 2890, 132], [490, 875, 147]], engines: [3, 1, 1, 1, 2, 4], sol: '-2=3 1=1 2=1 | -2=1 0=2 2=4' },
+  { segs: [SA(-2, 2), SA(-2, 2), SA(-2, 2)], starH: 3990, starX: 255, burn: 1.3, bonus: [[350, 1975], [120, 3250]], rocks: [[-110, 2195, 181], [850, 4100, 210], [-925, 3795, 221], [1260, 1215, 225], [-1065, 1020, 230], [1320, 2670, 182], [-130, 4555, 205]], engines: [3, 2, 1, 4, 4, 1], sol: '-2=3 2=2 | -2=1 2=4 | -2=4 2=1' },
+  { segs: [SB(-2, -1, 1, 2), SA(-2, 0, 2)], starH: 1080, starX: -1175, burn: 1.2, viewTop: 3520, viewX: [-1650, 220], bonus: [[-75, 2390], [-755, 3265]], blockers: [[0, 1435, 198]], rocks: [[-1240, 670, 189], [-810, 1295, 199], [-1540, 1285, 193], [-870, 830, 173], [-1210, 3480, 188], [325, 3050, 218], [-1445, 2405, 216]], engines: [2, 2, 4, 1, 3, 2, 'M'], sol: '-2=2 -1=2 1=M 2=4 | -2=1 0=3 2=2' }
+];
+// ===================== HẾT LÕI VẬT LÝ =====================
+</script>
+<script>
+// ===================== GIAO DIỆN GAME =====================
+// Màn hình logic 1080 x 1920. Thế giới được vẽ quanh điểm neo (CX, GY) = chân bệ phóng,
+// nên zoom vào/ra chỉ là đổi cam.s, vạch mặt đất luôn nằm yên ở y = GY.
+const W = 1080, H = 1920, CX = 540, GY = 1400;
+const FONT = '"Baloo 2", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const TRAY = { x: 60, y: 1556, w: 960, h: 328 };
+const RUN = { x: CX - 180, y: 1426, w: 360, h: 104 };
+const PEEK = { x: 746, y: 1426, w: 104, h: 104 };   // nút kính lúp: zoom ra nhìn ngôi sao
+const NAV_PREV = { x: 28, y: 34, w: 84, h: 84 };
+const NAV_NEXT = { x: 262, y: 34, w: 84, h: 84 };
+const CLEAR = { x: 230, y: 1426, w: 104, h: 104 };  // nút gỡ hết (icon làm lại), bên trái nút Phóng, đối xứng với kính lúp
+const MINI = { x: 838, y: 34, w: 214, h: 300 };     // bản đồ nhỏ: cảnh tổng thể khi đang zoom vào
+const CARD = { x: 150, y: 600, w: 780, h: 430 };
+const CARD_BTN = { x: CX - 190, y: 880, w: 380, h: 104 };
+const TRAY_ES = 3.0;   // tỉ lệ vẽ động cơ trong khay
+const RISE_Y0 = 1556, RISE_K = 0.6;   // kéo lên cao hơn mép khay thì động cơ chạy trước ngón tay thêm 60% quãng kéo
+
+const G = {
+  levelIdx: 0, lv: null, state: 'intro',
+  items: [], slots: [],
+  drag: null, selected: -1, pointerId: null,
+  sim: null, simAcc: 0, launchDelay: 0, resultT: 0, starGone: false,
+  particles: [], trail: [], shake: 0, time: 0,
+  toast: null, runShake: 0, peek: false,
+  meteor: null, meteorWait: 2.5,
+  cardT: -1, rating: 0, best: {}
+};
+const cam = { s: 1, from: 1, to: 1, t: 1, ox: 0, oxFrom: 0, oxTo: 0 };   // ox: toạ độ x của thế giới nằm giữa màn hình
+let viewScale = 1;
+
+// ---------- Tiện ích ----------
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const sx = x => CX + cam.s * (x - cam.ox);
+const sy = y => GY - cam.s * y;
+const inRect = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function text(str, x, y, size, color, align, weight) {
+  ctx.font = (weight || 800) + ' ' + size + 'px ' + FONT;
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
+function frame(wx, wy, th, fn) {
+  // Vẽ trong hệ toạ độ gắn với một vật trong thế giới (đơn vị thế giới, y của canvas hướng xuống)
+  ctx.save();
+  ctx.translate(sx(wx), sy(wy));
+  ctx.scale(cam.s, cam.s);
+  ctx.rotate(th);
+  fn();
+  ctx.restore();
+}
+
+// ---------- Màn chơi ----------
+function loadLevel(idx, placed) {
+  idx = clamp(idx | 0, 0, LEVELS.length - 1);
+  G.levelIdx = idx;
+  const lv = G.lv = levelParams(LEVELS[idx]);
+  lv.sBuild = Math.min(3.0, 1180 / (C.STAND_H + lv.bodyH + lv.noseH));
+  // Chốt có sẵn trên thân (hông hoặc mặt thân); chốt mọc thêm từ khớp nối được thêm/bớt khi gắn/gỡ động cơ có khớp
+  G.slots = lv.slots.map(s => ({
+    stage: s.stage, col: s.col, side: colSide(s.col), face: Math.abs(s.col) !== 2,
+    depth: 0, edge: lv.segs[s.stage].hw + 1, parent: -1, item: -1
+  }));
+  G.items = lv.engines.map(e => ({ type: e.type, conn: e.conn, slot: null, anim: null }));
+  if (Array.isArray(placed)) {
+    const order = placed.map((p, i) => ({ p, i })).filter(o => Array.isArray(o.p) && o.p.length === 3 && o.i < G.items.length).sort((a, b) => a.p[2] - b.p[2]);
+    for (const o of order) {
+      const slot = G.slots.find(s => s.stage === o.p[0] && s.col === o.p[1] && s.depth === o.p[2] && s.item < 0);
+      if (slot) attach(o.i, slot);
+    }
+  }
+  G.state = 'intro'; G.peek = false;
+  G.sim = null; G.drag = null; G.selected = -1; G.particles = []; G.trail = [];
+  G.starGone = false; G.resultT = 0; G.cardT = -1; G.toast = null;
+  cam.s = cam.from = cam.to = lv.sOver; cam.ox = cam.oxFrom = cam.oxTo = lv.viewCx; cam.t = 1;
+  try { localStorage.setItem('lap-ten-lua-level', String(idx)); } catch (e) {}
+}
+
+function camTo(s, ox) { cam.from = cam.s; cam.to = s; cam.oxFrom = cam.ox; cam.oxTo = ox || 0; cam.t = 0; }
+// Cảnh tổng thể: zoom ra và canh giữa theo vùng bay của màn (bệ phóng không nhất thiết nằm giữa)
+function camOverview() { camTo(G.lv.sOver, G.lv.viewCx); }
+
+function enterBuild() {
+  G.state = 'build'; G.peek = false;
+  G.sim = null; G.particles = []; G.trail = [];
+  G.starGone = false; G.resultT = 0; G.cardT = -1; G.drag = null;
+  camTo(G.lv.sBuild, 0);
+}
+
+// Mô tả 1 động cơ đang gắn theo kiểu lõi vật lý cần
+function engineEntry(it) {
+  const slot = it.slot, e = ENGINES[it.type], sg = G.lv.segs[slot.stage];
+  return {
+    type: it.type, col: slot.col, side: slot.side, depth: slot.depth, conn: it.conn,
+    lx: slot.face ? slot.col * sg.fx : Math.sign(slot.col) * (slot.edge + e.w / 2)
+  };
+}
+function currentLoadout(hideFlying) {
+  const lo = [];
+  for (let i = 0; i < G.lv.stages; i++) lo.push([]);
+  for (const it of G.items) {
+    if (!it.slot || (hideFlying && it.anim)) continue;
+    lo[it.slot.stage].push(engineEntry(it));
+  }
+  lo.forEach(l => l.sort((a, b) => a.depth - b.depth));
+  return lo;
+}
+
+function launch() {
+  const sim = newSim(G.lv, currentLoadout(false));
+  if (!sim) {
+    G.toast = { text: 'Gắn ít nhất 1 động cơ đã nhé!', t: 2.2 };
+    G.runShake = 0.4;
+    return;
+  }
+  G.items.forEach(it => { it.anim = null; });
+  G.sim = sim; G.simAcc = 0; G.launchDelay = 0.45; G.resultT = 0; G.cardT = -1; G.ignited = false;
+  G.state = 'flight'; G.drag = null; G.selected = -1;
+  G.particles = []; G.trail = []; G.starGone = false; G.toast = null;
+  camOverview();
+}
+
+// Gắn động cơ vào chốt. from = {x, y, s}: vị trí trên màn hình để nó bay từ đó tới chốt
+function attach(i, slot, from, dur) {
+  if (slot.item >= 0 && slot.item !== i) detach(slot.item, true);
+  const it = G.items[i];
+  if (it.slot) detach(i, false);
+  slot.item = i; it.slot = slot;
+  if (it.conn && !slot.face) {
+    G.slots.push({ stage: slot.stage, col: slot.col, side: slot.side, face: false, depth: slot.depth + 1, edge: slot.edge + ENGINES[it.type].w + 3, parent: i, item: -1 });
+  }
+  it.anim = from ? { x: from.x, y: from.y, s: from.s, t: 0, dur: dur || 0.26 } : null;
+}
+// Gỡ động cơ. fly = true thì nó bay từ chốt về lại ô của mình trong khay
+function detach(i, fly) {
+  const it = G.items[i];
+  if (!it.slot) return;
+  const from = fly ? engineScreen(it) : null;
+  const child = G.slots.find(s => s.parent === i);
+  if (child) {
+    if (child.item >= 0) detach(child.item, true);   // động cơ nối ngoài cũng rời ra theo
+    G.slots.splice(G.slots.indexOf(child), 1);
+  }
+  it.slot.item = -1; it.slot = null;
+  it.anim = from ? { x: from.x, y: from.y, s: from.s, t: 0, dur: 0.34 } : null;
+}
+
+// ---------- Vị trí trên màn hình ----------
+function slotLocal(slot) {
+  const sg = G.lv.segs[slot.stage];
+  return { lx: slot.face ? slot.col * sg.fx : Math.sign(slot.col) * (slot.edge + 12), ly: sg.y0 + sg.ey };
+}
+function slotScreen(slot) {
+  // Vị trí chốt khi tên lửa đứng yên trên bệ
+  const p = slotLocal(slot);
+  return { x: sx(p.lx), y: sy(C.STAND_H + p.ly) };
+}
+function engineScreen(it) {
+  const p = engineLocal(engineEntry(it), G.lv.segs[it.slot.stage]);
+  return { x: sx(p.lx), y: sy(C.STAND_H + p.ly), s: cam.s };
+}
+function trayLayout() {
+  const n = G.items.length;
+  const cellW = Math.min(232, (TRAY.w - 32) / n);
+  const x0 = CX - n * cellW / 2;
+  return { n, cellW, x0, y: TRAY.y + 16, h: TRAY.h - 32 };
+}
+function trayPos(i) {
+  const tl = trayLayout(), e = ENGINES[G.items[i].type];
+  return { x: tl.x0 + (i + 0.5) * tl.cellW, y: tl.y + tl.h / 2 + (84 - e.h) * TRAY_ES / 2 - 4, s: TRAY_ES };   // các động cơ đứng thẳng hàng theo đáy
+}
+function nearestSlot(px, py, maxD) {
+  let best = null, bd = maxD;
+  for (const s of G.slots) {
+    const p = s.item >= 0 ? engineScreen(G.items[s.item]) : slotScreen(s);
+    const d = Math.hypot(px - p.x, py - p.y) + (s.item >= 0 ? 20 : 0);   // hơi ưu tiên chốt trống
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best;
+}
+// Kéo càng cao thì động cơ càng chạy trước ngón tay, để với tới các chốt trên cao mà không phải rướn tay
+function dragRise(y) { return G.drag && !G.drag.fromTray ? 0 : RISE_K * Math.max(0, RISE_Y0 - y); }   // chỉ áp dụng khi kéo từ khay lên
+function dragEnginePos() {
+  const d = G.drag;
+  return { x: d.x + d.gx, y: Math.max(70, d.y + d.gy - d.lift - dragRise(d.y)), s: d.s };
+}
+function connDir(it) {
+  if (!it.conn) return 0;
+  if (!it.slot) return 1;
+  return it.slot.face ? 0 : (it.slot.side === 'L' ? -1 : 1);   // gắn trên mặt thân thì khớp nối không dùng được
+}
+
+// ---------- Thao tác ----------
+function toLogical(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
+}
+function cardVisible() { return G.state === 'flight' && G.sim && G.cardT >= 0; }
+
+function startDrag(i, p, from, fromTray, pointerType) {
+  G.drag = {
+    item: i, x: p.x, y: p.y, sx0: p.x, sy0: p.y, moved: false, fromTray,
+    gx: from.x - p.x, gy: from.y - p.y, s: from.s,
+    lift: 0, liftTo: fromTray && pointerType !== 'mouse' ? 110 : 0   // gỡ từ thân xuống: không nhấc, không đẩy
+  };
+  G.drag.gy += dragRise(p.y);   // bù sẵn để lúc nhấc lên không bị giật
+}
+
+function onDown(p, pointerType) {
+  if (cardVisible()) {
+    if (inRect(p, CARD_BTN)) {
+      if (G.sim.result === 'win') loadLevel(G.levelIdx < LEVELS.length - 1 ? G.levelIdx + 1 : 0);
+      else enterBuild();
+    } else if (G.sim.result === 'win' && p.y > CARD.y + CARD.h + 14 && p.y < CARD.y + CARD.h + 112 && Math.abs(p.x - CX) < 220) enterBuild();
+    return;
+  }
+  if (inRect(p, NAV_PREV) && G.levelIdx > 0) { loadLevel(G.levelIdx - 1); return; }
+  if (inRect(p, NAV_NEXT) && G.levelIdx < LEVELS.length - 1) { loadLevel(G.levelIdx + 1); return; }
+
+  if (G.state === 'intro') { enterBuild(); return; }
+
+  if (G.state === 'flight') {
+    if (inRect(p, RUN)) enterBuild();
+    return;
+  }
+
+  // Đang lắp ráp
+  if (inRect(p, RUN)) { launch(); return; }
+  // Zoom ra nhìn ngôi sao; chạm màn hình lần nữa để zoom vào lắp tiếp
+  const peek = () => { G.state = 'intro'; G.peek = true; G.drag = null; G.selected = -1; camOverview(); };
+  if (inRect(p, PEEK) || inRect(p, MINI)) { peek(); return; }
+  if (inRect(p, CLEAR)) { G.items.forEach((it, i) => detach(i, true)); G.selected = -1; return; }
+
+  // Chạm vào động cơ đã gắn: nhấc ra để kéo đi (chạm nhẹ = gỡ, nó tự bay về khay)
+  let hit = -1, hd = 1e9;
+  G.items.forEach((it, i) => {
+    if (!it.slot || it.anim) return;
+    const e = ENGINES[it.type], c = engineScreen(it);
+    const hw = e.w * cam.s / 2 + 30, hh = Math.max(60, e.h * cam.s / 2 + 16);
+    const d = Math.hypot(p.x - c.x, p.y - c.y);
+    if (Math.abs(p.x - c.x) <= hw && Math.abs(p.y - c.y) <= hh && d < hd) { hd = d; hit = i; }
+  });
+  if (hit >= 0) {
+    const from = engineScreen(G.items[hit]), home = G.items[hit].slot;
+    detach(hit, false);
+    G.selected = -1;
+    startDrag(hit, p, from, false, pointerType);
+    G.drag.home = home;   // nhớ chốt cũ để đổi chỗ nếu thả đè lên động cơ khác
+    return;
+  }
+  // Chạm vào động cơ trong khay
+  const tl = trayLayout();
+  if (p.y >= tl.y && p.y <= tl.y + tl.h) {
+    const i = Math.floor((p.x - tl.x0) / tl.cellW);
+    if (i >= 0 && i < tl.n && !G.items[i].slot && !G.items[i].anim) {
+      startDrag(i, p, trayPos(i), true, pointerType);
+      return;
+    }
+  }
+  // Đã chọn sẵn 1 động cơ rồi chạm vào chốt
+  if (G.selected >= 0) {
+    const slot = nearestSlot(p.x, p.y, 110);
+    if (slot) { attach(G.selected, slot, trayPos(G.selected), 0.28); G.selected = -1; return; }
+  }
+  G.selected = -1;
+  // Chạm vào khoảng trời trống (không trúng động cơ, chốt hay nút nào): zoom ra như bấm kính lúp
+  if (p.y < RUN.y - 30 && !nearestSlot(p.x, p.y, 90)) peek();
+}
+
+function onMove(p) {
+  const d = G.drag;
+  if (!d) return;
+  d.x = p.x; d.y = p.y;
+  if (!d.moved && Math.hypot(p.x - d.sx0, p.y - d.sy0) > 16) d.moved = true;
+}
+
+function onUp() {
+  const d = G.drag;
+  if (!d) return;
+  const pos = dragEnginePos();
+  G.drag = null;
+  const it = G.items[d.item];
+  if (!d.moved) {
+    if (d.fromTray) G.selected = G.selected === d.item ? -1 : d.item;
+    else it.anim = { x: pos.x, y: pos.y, s: pos.s, t: 0, dur: 0.34 };   // gỡ: bay về khay
+    return;
+  }
+  const slot = nearestSlot(pos.x, pos.y, 150);
+  if (!slot) it.anim = { x: pos.x, y: pos.y, s: pos.s, t: 0, dur: 0.3 };
+  else if (slot.item >= 0 && slot.item !== d.item && d.home) {
+    // Kéo từ chốt này đè lên động cơ ở chốt khác: hai cái đổi chỗ cho nhau
+    const other = slot.item, otherFrom = engineScreen(G.items[other]), h = d.home;
+    detach(other, false);
+    attach(d.item, slot, pos, 0.12);
+    const back = (G.slots.includes(h) && h.item < 0) ? h
+      : G.slots.find(s => s.item < 0 && s.stage === h.stage && s.col === h.col && s.depth === h.depth);
+    if (back) attach(other, back, otherFrom, 0.3);
+    else G.items[other].anim = { x: otherFrom.x, y: otherFrom.y, s: otherFrom.s, t: 0, dur: 0.34 };   // chốt cũ không còn: về khay
+  }
+  else attach(d.item, slot, pos, 0.12);   // kéo từ khay lên: cái bị đè tự bay về khay
+  G.selected = -1;
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (G.pointerId !== null) return;
+  G.pointerId = e.pointerId;
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  onDown(toLogical(e), e.pointerType);
+});
+canvas.addEventListener('pointermove', e => {
+  if (e.pointerId !== G.pointerId) return;
+  e.preventDefault();
+  onMove(toLogical(e));
+});
+function endPointer(e) {
+  if (e.pointerId !== G.pointerId) return;
+  G.pointerId = null;
+  onUp();
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+// ---------- Hạt hiệu ứng (toạ độ thế giới) ----------
+function addP(p) { if (G.particles.length < 700) G.particles.push(p); }
+function smoke(x, y, vx, vy, r, life, col) {
+  addP({ k: 'smoke', x, y, vx, vy, r, grow: r * 1.6, life, max: life, col: col || '200,204,210' });
+}
+function burst(x, y, n, speed, cols, r, life, grav) {
+  for (let i = 0; i < n; i++) {
+    const a = rnd(0, Math.PI * 2), v = rnd(0.3, 1) * speed;
+    addP({ k: 'spark', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, r: rnd(0.5, 1) * r, life: rnd(0.6, 1) * life, max: life, col: cols[i % cols.length], grav: grav });
+  }
+}
+function updateParticles(dt) {
+  const ps = G.particles;
+  for (let i = ps.length - 1; i >= 0; i--) {
+    const p = ps[i];
+    p.life -= dt;
+    if (p.life <= 0) { ps.splice(i, 1); continue; }
+    if (p.k === 'smoke') {
+      p.vx *= Math.pow(0.12, dt); p.vy *= Math.pow(0.12, dt);
+      p.vy += 30 * dt; p.r += p.grow * dt;
+      if (p.y < p.r * 0.3) { p.y = p.r * 0.3; p.vy = Math.abs(p.vy) * 0.2; }
+    } else {
+      p.vy -= (p.grav == null ? 300 : p.grav) * dt;
+    }
+    p.x += p.vx * dt; p.y += p.vy * dt;
+  }
+}
+function drawParticles(kind) {
+  for (const p of G.particles) {
+    if (p.k !== kind) continue;
+    const a = clamp(p.life / p.max, 0, 1);
+    if (kind === 'smoke') {
+      ctx.fillStyle = 'rgba(' + p.col + ',' + (a * 0.55).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(sx(p.x), sy(p.y), Math.max(1, p.r * cam.s), 0, 7); ctx.fill();
+    } else {
+      ctx.globalAlpha = a;
+      ctx.fillStyle = p.col;
+      ctx.beginPath(); ctx.arc(sx(p.x), sy(p.y), Math.max(1.5, p.r * cam.s * (0.4 + 0.6 * a)), 0, 7); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+// ---------- Vẽ các bộ phận ----------
+function teardrop(hw, y0, L) {
+  ctx.beginPath();
+  ctx.moveTo(-hw, y0);
+  ctx.bezierCurveTo(-hw * 1.35, y0 + L * 0.45, -hw * 0.3, y0 + L * 0.8, 0, y0 + L);
+  ctx.bezierCurveTo(hw * 0.3, y0 + L * 0.8, hw * 1.35, y0 + L * 0.45, hw, y0);
+  ctx.closePath();
+}
+
+// Tấm gắn động cơ: hình chữ nhật dài bằng kim loại sẫm, có rãnh trượt và 1 đèn đỏ nháy thật chậm.
+// Dùng chung một kích cỡ cho chốt bên hông lẫn chốt trên mặt thân; khớp nối trên động cơ là bản thu nhỏ
+function drawMount(x, cy, w, h) {
+  rr(x - w / 2, cy - h / 2, w, h, 3); ctx.fillStyle = '#39414d'; ctx.fill();
+  ctx.lineWidth = 1.1; ctx.strokeStyle = '#1c2026'; ctx.stroke();
+  rr(x - w * 0.19, cy - h / 2 + 5, w * 0.38, h - 10, w * 0.19); ctx.fillStyle = '#20252c'; ctx.fill();
+  ctx.fillStyle = '#aeb7c4';
+  for (const dy of [-h / 2 + 3.2, h / 2 - 3.2]) for (const dx of [-w / 2 + 3, w / 2 - 3]) { ctx.beginPath(); ctx.arc(x + dx, cy + dy, 0.9, 0, 7); ctx.fill(); }
+  const a = 0.5 + 0.5 * Math.sin(G.time * 1.5 + x * 0.21 + cy * 0.05);   // chu kỳ khoảng 4 giây
+  ctx.fillStyle = 'rgba(255,60,48,' + (0.12 + 0.3 * a).toFixed(3) + ')'; ctx.beginPath(); ctx.arc(x, cy, w * 0.5, 0, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(255,' + Math.round(70 + 40 * a) + ',' + Math.round(60 + 30 * a) + ',' + (0.6 + 0.4 * a).toFixed(3) + ')';
+  ctx.beginPath(); ctx.arc(x, cy, w * 0.23, 0, 7); ctx.fill();
+}
+// Tấm gắn bên hông: cùng tấm đó nhưng xoay 90 độ hướng ra ngoài, nên nhìn từ phía trước chỉ thấy cạnh mỏng
+// nhô khỏi mép thân, với chấm đèn đỏ ở mặt ngoài. x = mép thân (hoặc mép động cơ), sgn = hướng ra ngoài
+function drawMountEdge(x, cy, sgn, h) {
+  const t = 5;
+  rr(sgn > 0 ? x - 1 : x - t + 1, cy - h / 2, t, h, 2); ctx.fillStyle = '#39414d'; ctx.fill();
+  ctx.lineWidth = 1.1; ctx.strokeStyle = '#1c2026'; ctx.stroke();
+  const a = 0.5 + 0.5 * Math.sin(G.time * 1.5 + x * 0.21 + cy * 0.05), lx = x + sgn * (t - 1);
+  ctx.fillStyle = 'rgba(255,60,48,' + (0.12 + 0.3 * a).toFixed(3) + ')'; ctx.beginPath(); ctx.arc(lx, cy, 5.5, 0, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(255,' + Math.round(70 + 40 * a) + ',' + Math.round(60 + 30 * a) + ',' + (0.6 + 0.4 * a).toFixed(3) + ')';
+  ctx.beginPath(); ctx.arc(lx, cy, 2.6, 0, 7); ctx.fill();
+}
+function drawWindow(x, cy, r) {
+  ctx.beginPath(); ctx.arc(x, cy, r, 0, 7); ctx.fillStyle = '#3d444e'; ctx.fill();
+  ctx.beginPath(); ctx.arc(x, cy, r * 0.71, 0, 7); ctx.fillStyle = '#9fd8ff'; ctx.fill();
+  ctx.beginPath(); ctx.arc(x - r * 0.25, cy - r * 0.25, r * 0.22, 0, 7); ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fill();
+}
+
+// Quả rocket phá đá (vẽ quanh gốc toạ độ, mũi hướng lên)
+function drawMissileBody(flame) {
+  if (flame) {
+    const fl = 0.8 + 0.2 * Math.sin(G.time * 60);
+    ctx.fillStyle = '#ff7a1f'; teardrop(3.6, 12, 22 * fl); ctx.fill();
+    ctx.fillStyle = '#fff1b8'; teardrop(1.8, 12, 12 * fl); ctx.fill();
+  }
+  ctx.lineJoin = 'round'; ctx.lineWidth = 1.1; ctx.strokeStyle = '#2b2422';
+  ctx.fillStyle = '#c93328';
+  ctx.beginPath(); ctx.moveTo(-4.5, 6); ctx.lineTo(-8.5, 13); ctx.lineTo(-4.5, 12); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(4.5, 6); ctx.lineTo(8.5, 13); ctx.lineTo(4.5, 12); ctx.closePath(); ctx.fill(); ctx.stroke();
+  rr(-4.5, -10, 9, 23, 2); ctx.fillStyle = '#eef1f5'; ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#c93328'; ctx.fillRect(-4.5, 2, 9, 3);
+  ctx.beginPath(); ctx.moveTo(-4.5, -9.5); ctx.quadraticCurveTo(-4, -17, 0, -21); ctx.quadraticCurveTo(4, -17, 4.5, -9.5); ctx.closePath();
+  ctx.fillStyle = '#e23b30'; ctx.fill(); ctx.stroke();
+}
+// Ống phóng rocket phá đá: gắn vào chốt như động cơ. fired = đã bắn (chỉ còn ống rỗng)
+function drawPod(cx, cy, fired) {
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.lineJoin = 'round';
+  if (!fired) { ctx.save(); ctx.translate(0, -12); drawMissileBody(false); ctx.restore(); }
+  rr(-9, -10, 18, 42, 4); ctx.fillStyle = '#3a424e'; ctx.fill();
+  ctx.lineWidth = 1.4; ctx.strokeStyle = '#1c2026'; ctx.stroke();
+  rr(-6.5, -10, 13, 6, 2.5); ctx.fillStyle = '#12151a'; ctx.fill();
+  ctx.save(); rr(-9, 18, 18, 9, 0); ctx.clip();
+  ctx.fillStyle = '#ffc531'; ctx.fillRect(-9, 18, 18, 9);
+  ctx.fillStyle = '#20252c'; for (let x = -14; x < 12; x += 8) { ctx.beginPath(); ctx.moveTo(x, 27); ctx.lineTo(x + 4, 27); ctx.lineTo(x + 9, 18); ctx.lineTo(x + 5, 18); ctx.closePath(); ctx.fill(); }
+  ctx.restore();
+  ctx.fillStyle = '#566070'; ctx.fillRect(-9, 2, 18, 3.5);
+  ctx.restore();
+}
+
+function drawEngine(type, cx, cy, fire, seed, conn, fired) {
+  if (ENGINES[type].missile) { drawPod(cx, cy, fired); return; }
+  const e = ENGINES[type], w = e.w, h = e.h, nz = h * 0.2, cap = h * 0.27;
+  const top = -h / 2 + cap, bot = h / 2 - nz;
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (fire) {
+    const t = G.time, fl = 0.84 + 0.16 * Math.sin(t * 47 + seed * 3.1) + 0.07 * Math.sin(t * 91 + seed * 1.7);
+    const L = (26 + 15 * e.power) * fl, y0 = h / 2 - 2;
+    ctx.fillStyle = 'rgba(255,120,30,0.25)'; teardrop(w * 0.62, y0, L * 1.15); ctx.fill();
+    ctx.fillStyle = '#ff5a1f'; teardrop(w * 0.42, y0, L); ctx.fill();
+    ctx.fillStyle = '#ffb81f'; teardrop(w * 0.28, y0, L * 0.68); ctx.fill();
+    ctx.fillStyle = '#fff6c9'; teardrop(w * 0.14, y0, L * 0.38); ctx.fill();
+  }
+  ctx.lineJoin = 'round';
+  if (conn) drawMountEdge(conn * w / 2, (top + bot) / 2, conn, 30);   // khớp nối: cạnh tấm gắn nhô ra phía ngoài, chờ gắn thêm 1 động cơ
+  ctx.lineWidth = 1.6; ctx.strokeStyle = '#3a2f2a';
+  // họng xả
+  ctx.fillStyle = '#565b66';
+  ctx.beginPath();
+  ctx.moveTo(-w * 0.26, bot - 1); ctx.lineTo(w * 0.26, bot - 1); ctx.lineTo(w * 0.45, h / 2); ctx.lineTo(-w * 0.45, h / 2);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  // thân
+  rr(-w / 2, top, w, bot - top, 3); ctx.fillStyle = e.col; ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.38)'; ctx.fillRect(-w / 2 + 2.4, top + 2, w * 0.16, bot - top - 4);
+  ctx.fillStyle = e.dark; ctx.fillRect(-w / 2 + 0.8, bot - 8, w - 1.6, 5);
+  rr(-w / 2, top, w, bot - top, 3); ctx.stroke();
+  // chóp
+  ctx.beginPath();
+  ctx.moveTo(-w / 2, top + 0.5);
+  ctx.quadraticCurveTo(-w / 2, -h / 2 + cap * 0.2, 0, -h / 2);
+  ctx.quadraticCurveTo(w / 2, -h / 2 + cap * 0.2, w / 2, top + 0.5);
+  ctx.closePath(); ctx.fillStyle = e.dark; ctx.fill(); ctx.stroke();
+  // số Lực: đĩa trắng to gần hết bề ngang, số canh đúng tâm theo khung chữ thật
+  const by = (top + bot - 8) / 2, br = w * 0.45;
+  ctx.beginPath(); ctx.arc(0, by, br, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.lineWidth = 1.2; ctx.stroke();
+  ctx.font = '800 ' + (w * 0.78).toFixed(1) + 'px ' + FONT;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = '#231c19';
+  const label = String(e.power), m = ctx.measureText(label);
+  const asc = m.actualBoundingBoxAscent || w * 0.55, desc = m.actualBoundingBoxDescent || 0;
+  const offX = ((m.actualBoundingBoxLeft || 0) - (m.actualBoundingBoxRight || 0)) / 2;
+  ctx.fillText(label, offX, by + (asc - desc) / 2);
+  ctx.restore();
+}
+
+// Vẽ 1 khúc thân. yb = toạ độ y (canvas, đơn vị thế giới) của đáy khúc
+// list: các động cơ đang gắn; sg: mô tả khúc {type, hw, h, ey, fx, topHw, slots:[cột]}
+function drawSegment(stage, yb, list, fire, sg) {
+  const hw = sg.hw, top = yb - sg.h, cy = yb - sg.ey;
+  const sh = sg.topHw < hw ? 14 : 0;   // phía trên hẹp hơn thì vát vai
+  const outline = () => {
+    ctx.beginPath();
+    ctx.moveTo(-hw, yb); ctx.lineTo(-hw, top + sh); ctx.lineTo(-sg.topHw, top); ctx.lineTo(sg.topHw, top); ctx.lineTo(hw, top + sh); ctx.lineTo(hw, yb);
+    ctx.closePath();
+  };
+  const g = ctx.createLinearGradient(-hw, 0, hw, 0);
+  g.addColorStop(0, '#dfe3e8'); g.addColorStop(0.3, '#fbfcfd'); g.addColorStop(1, '#b9c0c9');
+  outline(); ctx.fillStyle = g; ctx.fill();
+  ctx.save(); outline(); ctx.clip();
+  ctx.fillStyle = '#9aa2ad'; ctx.fillRect(-hw, top, hw * 2, 7 + sh); ctx.fillRect(-hw, yb - 7, hw * 2, 7);
+  // dải màu nhận diện loại khúc: A không có, B 1 dải, C 2 dải
+  ctx.fillStyle = 'rgba(64,120,214,0.8)';
+  if (sg.type !== 'A') ctx.fillRect(-hw, yb - 15, hw * 2, 4);
+  if (sg.type === 'C') ctx.fillRect(-hw, yb - 22, hw * 2, 4);
+  ctx.strokeStyle = 'rgba(80,90,105,0.28)'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(-hw, top + sh + 20); ctx.lineTo(hw, top + sh + 20); ctx.stroke();
+  ctx.fillStyle = 'rgba(80,90,105,0.55)';
+  for (let y = top + sh + 30; y < yb - 26; y += 17) { ctx.beginPath(); ctx.arc(-hw + 5.5, y, 1.3, 0, 7); ctx.fill(); }
+  ctx.restore();
+  ctx.lineWidth = 2; ctx.strokeStyle = '#444a54'; ctx.lineJoin = 'round';
+  outline(); ctx.stroke();
+  // tấm gắn chỉ hiện ở chốt còn trống: trên mặt thân là tấm chữ nhật nằm phẳng, bên hông là cạnh của tấm đó
+  for (const col of sg.slots) {
+    if (list.some(en => en.col === col && !en.depth)) continue;   // đã gắn động cơ thì tấm gắn biến mất
+    if (Math.abs(col) === 2) drawMountEdge(Math.sign(col) * hw, cy, Math.sign(col), 42);
+    else drawMount(col * sg.fx, cy, 12, 42);
+  }
+  for (const en of list) {
+    // khớp nối chỉ hiện khi chốt phía ngoài của nó còn trống
+    const open = en.conn && Math.abs(en.col) === 2 && !list.some(o => o.col === en.col && o.depth === en.depth + 1);
+    drawEngine(en.type, en.lx, cy, fire, stage * 7 + en.col * 3 + en.depth, open ? (en.side === 'L' ? -1 : 1) : 0, en.fired);
+  }
+}
+
+// Mũi tên lửa: chỉ có 1 cỡ, rộng bằng khúc A (khúc B, C nằm ngay dưới sẽ vát vai cho khớp)
+function drawNose(yb, k) {
+  ctx.save(); ctx.translate(0, yb); ctx.scale(k, k);
+  const hw = C.BODY_W / 2, h = C.NOSE_H;
+  const g = ctx.createLinearGradient(-hw, 0, hw, 0);
+  g.addColorStop(0, '#8b94a0'); g.addColorStop(0.32, '#aab2bd'); g.addColorStop(1, '#59616c');
+  ctx.beginPath();
+  ctx.moveTo(-hw, 0);
+  ctx.bezierCurveTo(-hw, -h * 0.55, -hw * 0.45, -h * 0.88, 0, -h);
+  ctx.bezierCurveTo(hw * 0.45, -h * 0.88, hw, -h * 0.55, hw, 0);
+  ctx.closePath();
+  ctx.fillStyle = g; ctx.fill();
+  ctx.lineWidth = 2 / k; ctx.strokeStyle = '#444a54'; ctx.lineJoin = 'round'; ctx.stroke();
+  drawWindow(0, -32, 12);
+  ctx.restore();
+}
+
+// Chân đỡ: 1 chân hình nêm có vai đỡ, vẽ bên trái rồi lật sang phải (dịch ra theo bề rộng khúc dưới cùng)
+function drawStand() {
+  frame(0, 0, 0, () => {
+    const top = -C.STAND_H, dx = G.lv.segs[0].hw - C.BODY_W / 2;
+    for (const s of [-1, 1]) {
+      ctx.save(); ctx.scale(s, 1); ctx.translate(-dx, 0);
+      // đế chân
+      rr(-140, -7, 38, 7, 3.5); ctx.fillStyle = '#5b636f'; ctx.fill();
+      // thân chân: nhọn dần về phía đất, trên đỉnh có vai ngang đỡ dưới đáy thân
+      ctx.beginPath();
+      ctx.moveTo(-125, -5); ctx.lineTo(-58, top); ctx.lineTo(-21, top); ctx.lineTo(-21, top + 11);
+      ctx.lineTo(-40, top + 11); ctx.lineTo(-117, -5);
+      ctx.closePath();
+      ctx.fillStyle = '#8b94a1'; ctx.strokeStyle = '#2e333b'; ctx.lineWidth = 2.4; ctx.lineJoin = 'round';
+      ctx.fill(); ctx.stroke();
+      // viền sáng + đinh tán cho có khối
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-121, -9); ctx.lineTo(-56, top + 3); ctx.lineTo(-25, top + 3); ctx.stroke();
+      ctx.lineCap = 'butt';
+      ctx.fillStyle = '#3d444e'; ctx.beginPath(); ctx.arc(-47, top + 6.5, 2.4, 0, 7); ctx.fill();
+      ctx.restore();
+    }
+  });
+}
+
+// Vẽ phần tên lửa còn gắn liền: từ tầng cur trở lên + mũi
+function drawRocket(ox, oy, th, cur, loadout, fireStage) {
+  frame(ox, oy, th, () => {
+    const segs = G.lv.segs;
+    for (let i = cur; i < segs.length; i++) drawSegment(i, -segs[i].y0, loadout[i], fireStage === i, segs[i]);
+    drawNose(-G.lv.bodyH, 1);
+  });
+}
+
+function drawStar(x, y, r, rot) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot || 0);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? r * 0.5 : r;
+    ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+  }
+  ctx.closePath();
+  const g = ctx.createLinearGradient(0, -r, 0, r);
+  g.addColorStop(0, '#ffe45c'); g.addColorStop(1, '#ffab00');
+  ctx.fillStyle = g; ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(2, r * 0.09); ctx.strokeStyle = '#6b4200';
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+// Tên lửa đứng yên trên bệ (lúc xem tổng thể, lúc lắp ráp và trong bản đồ nhỏ)
+function drawRestingRocket() {
+  drawRocket(0, C.STAND_H, 0, 0, currentLoadout(true), -1);
+}
+
+// ---------- Cập nhật ----------
+function emitFlight(dt) {
+  const sim = G.sim;
+  if (!sim.firing || sim.dead || !sim.loadout[sim.fire]) return;
+  const o = simOrigin(sim);
+  const rx = Math.cos(sim.th), ry = -Math.sin(sim.th);
+  const zf = 1 / Math.sqrt(G.lv.sOver);
+  for (const en of sim.loadout[sim.fire]) {
+    if (ENGINES[en.type].missile) continue;   // ống phóng rocket không phụt lửa
+    const e = ENGINES[en.type], p = engineLocal(en, sim.segs[sim.fire]);
+    const ly = p.ly - e.h / 2;
+    const px = o.x + rx * p.lx + o.ux * ly, py = o.y + ry * p.lx + o.uy * ly;
+    const rate = 34 + e.power * 9;
+    let cnt = rate * dt; cnt = Math.floor(cnt) + (Math.random() < cnt % 1 ? 1 : 0);
+    for (let i = 0; i < cnt; i++) {
+      const sp = rnd(220, 420);
+      const nearGround = py < 160;
+      smoke(px - o.ux * 14 + rnd(-4, 4), py - o.uy * 14 + rnd(-4, 4),
+        sim.vx * 0.4 - o.ux * sp + rnd(-50, 50) + (nearGround ? rnd(-420, 420) : 0),
+        sim.vy * 0.4 - o.uy * sp + rnd(-50, 50),
+        (rnd(8, 14) + e.power) * zf, rnd(0.6, 1.1));
+    }
+  }
+}
+
+function handleEvents() {
+  const sim = G.sim;
+  const zf = 1 / Math.sqrt(G.lv.sOver);
+  for (const ev of sim.events) {
+    if (ev.type === 'sep' && !ev.fixed) {
+      // nổ chốt ở chỗ nối: chớp lửa + vòng khói phụt ngược về phía khúc bị tháo
+      burst(ev.x, ev.y, 22, 330 * zf, ['#fff', '#ffe9a8', '#ffb347', '#ff7a2f'], 8 * zf, 0.5);
+      for (let i = 0; i < 12; i++) {
+        const side = rnd(-1, 1), back = rnd(0.2, 1);
+        smoke(ev.x + rnd(-14, 14), ev.y + rnd(-14, 14),
+          ev.vx * 0.25 - ev.ux * back * 260 * zf - ev.uy * side * 230 * zf,
+          ev.vy * 0.25 - ev.uy * back * 260 * zf + ev.ux * side * 230 * zf,
+          rnd(14, 26) * zf, rnd(0.5, 0.95), i % 3 ? '215,218,226' : '255,196,120');
+      }
+      G.shake = Math.max(G.shake, 5);
+    }
+    else if (ev.type === 'liftoff') {
+      G.shake = Math.max(G.shake, 12);
+      for (let i = 0; i < 26; i++) smoke(rnd(-40, 40), rnd(6, 40), rnd(-520, 520), rnd(10, 160), rnd(16, 30) * zf, rnd(0.7, 1.3));
+    }
+    else if (ev.type === 'crash') {
+      burst(ev.x, ev.y || 20, 46, 520 * zf, ['#ff5a1f', '#ffb81f', '#fff6c9', '#6b7079'], 16 * zf * zf, 1.1);
+      for (let i = 0; i < 16; i++) smoke(ev.x + rnd(-60, 60) * zf, rnd(10, 60), rnd(-220, 220) * zf, rnd(60, 320) * zf, rnd(22, 40) * zf, rnd(0.9, 1.6), '120,124,132');
+      G.shake = 22;
+    } else if (ev.type === 'boom') {
+      // một bộ phận nổ tan: quả cầu lửa đủ to để che chỗ vật vừa biến mất
+      const big = ev.kind === 'eng' ? 0.6 : 1, R = (ev.kind === 'eng' ? 46 : 70) * zf;
+      burst(ev.x, ev.y, Math.round(26 * big), 380 * zf * big, ['#fff6c9', '#ffb81f', '#ff5a1f', '#6b7079'], 14 * zf * zf * big, 0.8);
+      for (let i = 0; i < Math.round(9 * big); i++) smoke(ev.x + rnd(-0.4, 0.4) * R, ev.y + rnd(-0.4, 0.4) * R + (ev.ground ? R * 0.3 : 0), rnd(-140, 140) * zf, rnd(ev.ground ? 20 : -90, 200) * zf, R * rnd(0.45, 0.75), rnd(0.6, 1.1), i % 3 ? '120,124,132' : '255,170,80');
+      if (ev.kind === 'nose') G.shake = Math.max(G.shake, 12);   // chỉ rung khi đầu tên lửa nổ
+    } else if (ev.type === 'land') {
+      for (let i = 0; i < (ev.kind === 'eng' || ev.kind === 'chunk' ? 3 : 7); i++) smoke(ev.x + rnd(-50, 50), 6, rnd(-160, 160), rnd(20, 120), rnd(12, 20), rnd(0.5, 0.9), '170,160,205');
+    } else if (ev.type === 'shot') {
+      for (let i = 0; i < 8; i++) smoke(ev.x + rnd(-8, 8), ev.y + rnd(-8, 8), rnd(-120, 120), rnd(-160, 60), rnd(8, 14) * zf, rnd(0.4, 0.8), '230,232,240');
+    } else if (ev.type === 'rockboom') {
+      burst(ev.x, ev.y, 34, 480 * zf, ['#ffb81f', '#ff5a1f', '#fff6c9', '#8a84ad', '#5b5680'], ev.r * 0.2, 0.9, 260);
+      for (let i = 0; i < 12; i++) smoke(ev.x + rnd(-1, 1) * ev.r * 0.5, ev.y + rnd(-1, 1) * ev.r * 0.5, rnd(-200, 200), rnd(-120, 220), ev.r * rnd(0.25, 0.45), rnd(0.7, 1.3), '150,145,180');
+    } else if (ev.type === 'bonus') {
+      burst(ev.x, ev.y, 26, 420 * zf, ['#bfe9ff', '#6fc3ff', '#ffffff'], 8 / G.lv.sOver, 0.9, 200);
+    } else if (ev.type === 'win') {
+      G.starGone = true;
+      burst(sim.starX, sim.starH, 60, 620 / Math.sqrt(G.lv.sOver), ['#ffd84a', '#ffab00', '#fff3b0', '#ffffff'], 11 / G.lv.sOver, 1.3, 240);
+    }
+  }
+  sim.events.length = 0;
+}
+
+function update(dt) {
+  G.time += dt;
+  if (cam.t < 1) {
+    // Tên lửa là nhân vật chính: zoom và trượt ngang diễn ra cùng lúc, và vị trí bệ phóng trên màn hình
+    // đi thẳng một mạch từ chỗ cũ tới chỗ mới, nên tên lửa không bao giờ trôi ra khỏi màn hình giữa chừng.
+    cam.t = Math.min(1, cam.t + dt / 0.55);
+    const e = ease(cam.t);
+    cam.s = cam.from * Math.pow(cam.to / cam.from, e);
+    const padX = (CX - cam.from * cam.oxFrom) + ((CX - cam.to * cam.oxTo) - (CX - cam.from * cam.oxFrom)) * e;
+    cam.ox = (CX - padX) / cam.s;
+  }
+  if (G.meteor) { G.meteor.t += dt; if (G.meteor.t >= G.meteor.life) G.meteor = null; }
+  else if ((G.meteorWait -= dt) <= 0) {
+    // lâu lâu một ngôi sao băng lướt chéo qua nửa trên bầu trời
+    const dir = Math.random() < 0.5 ? 1 : -1, sp = rnd(900, 1400), ang = rnd(0.35, 0.6);
+    G.meteor = { x: dir > 0 ? rnd(-60, 520) : rnd(560, W + 60), y: rnd(40, 520), vx: dir * sp * Math.cos(ang), vy: sp * Math.sin(ang), len: rnd(150, 260), life: rnd(0.55, 0.9), t: 0 };
+    G.meteorWait = rnd(4, 9);
+  }
+  if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 40);
+  if (G.runShake > 0) G.runShake = Math.max(0, G.runShake - dt);
+  if (G.toast) { G.toast.t -= dt; if (G.toast.t <= 0) G.toast = null; }
+  if (G.drag) {
+    const d = G.drag, k = Math.min(1, dt * 18);
+    if (d.moved) { d.lift += (d.liftTo - d.lift) * k; d.s += (Math.max(2.4, cam.s) - d.s) * k; }
+  }
+  for (const it of G.items) if (it.anim) { it.anim.t += dt / it.anim.dur; if (it.anim.t >= 1) it.anim = null; }
+
+  if (G.state === 'flight' && G.sim) {
+    const sim = G.sim;
+    if (G.launchDelay > 0) G.launchDelay -= dt;
+    else {
+      G.simAcc += dt;
+      const h = 1 / 120;
+      while (G.simAcc >= h) { stepSim(sim, h); G.simAcc -= h; }
+      handleEvents();
+      emitFlight(dt);
+      for (const s of sim.shots) if (Math.random() < dt * 90) smoke(s.x, s.y, rnd(-40, 40), rnd(-40, 40), 7 / Math.sqrt(G.lv.sOver), rnd(0.25, 0.5), '235,238,245');
+      if (!sim.dead && sim.lifted) {
+        const last = G.trail[G.trail.length - 1];
+        if (!last || Math.hypot(sim.x - last.x, sim.y - last.y) > 40) G.trail.push({ x: sim.x, y: sim.y });
+      }
+      if (sim.result) {
+        G.resultT += dt;
+        // Sao vàng luôn là ngôi cuối trên đường bay nên chạm nó là chốt số sao, hiện bảng sau chưa tới 1 giây
+        // Thắng mà chưa đủ sao: mũi tên lửa còn bay thì còn có thể ăn nốt sao phụ, nên chờ tới khi nó nổ/biến mất mới hiện bảng
+        const allStars = sim.bonusGot >= sim.bonus.length;
+        const ready = sim.result === 'fail' ? G.resultT > 0.7 : (allStars || sim.dead) && G.resultT > 0.9;
+        if (sim.result === 'win' && !allStars && !sim.dead) G.resultT = Math.min(G.resultT, 0.45);   // nổ xong còn chờ thêm nửa giây cho thấy vụ nổ
+        if (G.cardT >= 0) G.cardT += dt;
+        else if (ready) {
+          G.cardT = 0;
+          if (sim.result === 'win') {
+            G.rating = 1 + sim.bonusGot;   // chốt số sao tại thời điểm này
+            if (!(G.best[G.levelIdx] >= G.rating)) { G.best[G.levelIdx] = G.rating; try { localStorage.setItem('lap-ten-lua-best-v4', JSON.stringify(G.best)); } catch (e) {} }
+          }
+        }
+      }
+    }
+  }
+  updateParticles(dt);
+}
+
+// ---------- Vẽ khung cảnh ----------
+// Nền galaxy: sao, tinh vân và 1 hành tinh mờ, sinh sẵn theo hạt giống cố định để lần nào cũng giống nhau
+const SKY = (() => {
+  let seed = 20261222;
+  const r = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const stars = [];
+  for (let i = 0; i < 170; i++) stars.push({ x: r(), y: r(), r: 0.8 + r() * r() * 3.2, a: 0.35 + r() * 0.65, tw: r() * 6.28, sp: 0.6 + r() * 2.2, warm: r() });
+  const nebula = [
+    { x: 0.18, y: 0.30, r: 520, c: '120,70,255', a: 0.30 },
+    { x: 0.82, y: 0.16, r: 460, c: '40,170,220', a: 0.22 },
+    { x: 0.66, y: 0.62, r: 560, c: '230,70,170', a: 0.20 },
+    { x: 0.10, y: 0.80, r: 420, c: '70,110,255', a: 0.18 }
+  ];
+  return { stars, nebula };
+})();
+
+// Vẽ nền trời cho vùng 0..W x 0..GY. pz: độ trượt thị sai theo mức zoom (1 = cảnh tổng thể)
+function drawSky(pz, light) {
+  const sky = ctx.createLinearGradient(0, 0, 0, GY);
+  sky.addColorStop(0, '#05071a'); sky.addColorStop(0.55, '#150f38'); sky.addColorStop(1, '#3a1c58');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, GY + 2);
+  const px = x => CX + (x * W - CX) * pz, py = y => GY - (GY - y * GY) * pz;
+  for (const nb of SKY.nebula) {
+    const X = px(nb.x), Y = py(nb.y), R = nb.r * pz;
+    const gr = ctx.createRadialGradient(X, Y, 0, X, Y, R);
+    gr.addColorStop(0, 'rgba(' + nb.c + ',' + nb.a + ')'); gr.addColorStop(1, 'rgba(' + nb.c + ',0)');
+    ctx.fillStyle = gr; ctx.fillRect(X - R, Y - R, R * 2, R * 2);
+  }
+  for (const st of SKY.stars) {
+    const tw = light ? 1 : 0.84 + 0.16 * Math.sin(G.time * st.sp * 0.7 + st.tw);   // lấp lánh thật nhẹ
+    ctx.globalAlpha = st.a * tw;
+    ctx.fillStyle = st.warm > 0.85 ? '#ffe2b0' : st.warm < 0.15 ? '#b8d4ff' : '#ffffff';
+    const R = st.r * (light ? 2.2 : 1);
+    ctx.beginPath(); ctx.arc(px(st.x), py(st.y), R, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // quầng sáng sát đường chân trời để trời và mặt đất ăn vào nhau
+  const hz = ctx.createLinearGradient(0, GY - 260, 0, GY);
+  hz.addColorStop(0, 'rgba(150,110,255,0)'); hz.addColorStop(1, 'rgba(170,130,255,0.30)');
+  ctx.fillStyle = hz; ctx.fillRect(0, GY - 260, W, 262);
+  // sao băng
+  const mt = G.meteor;
+  if (!light && mt) {
+    const k = mt.t / mt.life, a = Math.sin(Math.PI * Math.min(1, k)) ;
+    const hx = mt.x + mt.vx * mt.t, hy = mt.y + mt.vy * mt.t, sp = Math.hypot(mt.vx, mt.vy);
+    const tx = hx - mt.vx / sp * mt.len, ty = hy - mt.vy / sp * mt.len;
+    const gr = ctx.createLinearGradient(hx, hy, tx, ty);
+    gr.addColorStop(0, 'rgba(255,255,255,' + (0.95 * a).toFixed(3) + ')'); gr.addColorStop(1, 'rgba(160,190,255,0)');
+    ctx.strokeStyle = gr; ctx.lineWidth = 3.2; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(tx, ty); ctx.stroke(); ctx.lineCap = 'butt';
+    ctx.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')'; ctx.beginPath(); ctx.arc(hx, hy, 3.4, 0, 7); ctx.fill();
+  }
+}
+
+// Mặt đất: đá tối màu chàm với viền sáng ở đường chân trời, cùng tông với nền trời
+const CRATERS = [[96, 62, 64, 11], [968, 84, 78, 13], [905, 30, 30, 6], [40, 132, 44, 8], [1012, 148, 40, 7], [520, 506, 120, 12], [150, 500, 60, 8], [900, 512, 70, 9]];
+function drawGround(h) {
+  const gg = ctx.createLinearGradient(0, GY, 0, GY + h);
+  gg.addColorStop(0, '#40336f'); gg.addColorStop(0.1, '#2b2352'); gg.addColorStop(1, '#141027');
+  ctx.fillStyle = gg; ctx.fillRect(0, GY, W, h);
+  for (const c of CRATERS) {
+    if (c[1] > h) continue;
+    ctx.fillStyle = 'rgba(10,8,26,0.45)'; ctx.beginPath(); ctx.ellipse(c[0], GY + c[1], c[2], c[3], 0, 0, 7); ctx.fill();
+    ctx.strokeStyle = 'rgba(170,150,255,0.28)'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.ellipse(c[0], GY + c[1], c[2], c[3], 0, 0.15, Math.PI - 0.15); ctx.stroke();
+  }
+  ctx.fillStyle = '#9d8be6'; ctx.fillRect(0, GY, W, 4);
+  ctx.fillStyle = 'rgba(157,139,230,0.28)'; ctx.fillRect(0, GY + 4, W, 9);
+}
+
+function drawGoalStar(alphaGlow) {
+  const lv = G.lv;
+  const X = sx(lv.starX || 0), Y = sy(lv.starH) + Math.sin(G.time * 2.2) * 5, R = lv.starR * cam.s;
+  const gl = ctx.createRadialGradient(X, Y, R * 0.2, X, Y, R * 2.6);
+  gl.addColorStop(0, 'rgba(255,214,64,' + (alphaGlow + 0.12 * Math.sin(G.time * 3)).toFixed(3) + ')'); gl.addColorStop(1, 'rgba(255,214,64,0)');
+  ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(X, Y, R * 2.6, 0, 7); ctx.fill();
+  drawStar(X, Y, R, Math.sin(G.time * 1.3) * 0.08);
+}
+
+// Sao phụ: nhỏ hơn sao chính, màu xanh bạc để không nhầm
+function drawBonusStar(X, Y, R, rot) {
+  ctx.save(); ctx.translate(X, Y); ctx.rotate(rot || 0);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? R * 0.5 : R; ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad); }
+  ctx.closePath();
+  const g = ctx.createLinearGradient(0, -R, 0, R); g.addColorStop(0, '#e6f6ff'); g.addColorStop(1, '#6fbfff');
+  ctx.fillStyle = g; ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(1.5, R * 0.1); ctx.strokeStyle = '#1f4f86';
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+// Thiên thạch: khối đá lởm chởm nằm gọn trong vòng tròn va chạm bán kính r.
+// Tông nâu cát ấm + viền sáng + quầng mờ phía sau để nổi hẳn khỏi nền trời tím xanh
+function drawRock(X, Y, R, seed, rot) {
+  let sd = seed * 7919 + 13;
+  const rn = () => { sd = (sd * 1103515245 + 12345) & 0x7fffffff; return sd / 0x7fffffff; };
+  const halo = ctx.createRadialGradient(X, Y, R * 0.7, X, Y, R * 1.55);
+  halo.addColorStop(0, 'rgba(255,205,150,0.30)'); halo.addColorStop(1, 'rgba(255,205,150,0)');
+  ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(X, Y, R * 1.55, 0, 7); ctx.fill();
+  ctx.save(); ctx.translate(X, Y); ctx.rotate(rot);
+  const n = 12, pts = [];
+  for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2, rad = R * (0.84 + 0.16 * rn()); pts.push([Math.cos(a) * rad, Math.sin(a) * rad]); }
+  const shape = () => { ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath(); };
+  // ánh sáng cố định từ góc trên trái dù viên đá có xoay
+  const lx = Math.cos(-rot - 2.2), ly = Math.sin(-rot - 2.2);
+  const g = ctx.createLinearGradient(lx * R, ly * R, -lx * R, -ly * R);
+  g.addColorStop(0, '#f1dcc0'); g.addColorStop(0.45, '#b9987c'); g.addColorStop(1, '#5d463f');
+  shape(); ctx.fillStyle = g; ctx.fill();
+  ctx.save(); shape(); ctx.clip();
+  for (let i = 0; i < 5; i++) {
+    const a = rn() * 6.28, d = R * (0.12 + 0.5 * rn()), cr = R * (0.1 + 0.14 * rn()), cx = Math.cos(a) * d, cy = Math.sin(a) * d;
+    ctx.fillStyle = 'rgba(58,38,34,0.5)'; ctx.beginPath(); ctx.arc(cx, cy, cr, 0, 7); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,236,205,0.55)'; ctx.lineWidth = Math.max(1, R * 0.04);
+    ctx.beginPath(); ctx.arc(cx - lx * cr * 0.15, cy - ly * cr * 0.15, cr, Math.atan2(-ly, -lx) - 1.1, Math.atan2(-ly, -lx) + 1.1); ctx.stroke();
+  }
+  ctx.restore();
+  ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(2, R * 0.075); ctx.strokeStyle = '#2a1c1a'; shape(); ctx.stroke();
+  ctx.lineWidth = Math.max(1, R * 0.03); ctx.strokeStyle = 'rgba(255,240,215,0.55)';
+  ctx.beginPath(); ctx.arc(0, 0, R * 0.8, Math.atan2(ly, lx) - 0.7, Math.atan2(ly, lx) + 0.7); ctx.stroke();
+  ctx.restore();
+}
+// Các vật thể của màn chơi trên trời: thiên thạch, sao phụ, sao chính
+function drawSkyObjects(mini) {
+  const lv = G.lv, sim = G.state === 'flight' && !mini ? G.sim : null;
+  lv.rocks.forEach((r, i) => {
+    if (sim && !mini && sim.rocks[i].dead) return;
+    drawRock(sx(r.x), sy(r.y), r.r * cam.s, i + G.levelIdx * 10, mini ? i : i + G.time * (i % 2 ? 0.12 : -0.09));
+  });
+  lv.bonus.forEach((b, i) => {
+    if (sim && sim.bonus[i].got) return;
+    const X = sx(b.x), Y = sy(b.y) + (mini ? 0 : Math.sin(G.time * 2.4 + i * 1.7) * 4), R = lv.bonusR * cam.s * (mini ? 1.35 : 1);
+    const gl = ctx.createRadialGradient(X, Y, R * 0.2, X, Y, R * 2.2);
+    gl.addColorStop(0, 'rgba(120,200,255,0.42)'); gl.addColorStop(1, 'rgba(120,200,255,0)');
+    ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(X, Y, R * 2.2, 0, 7); ctx.fill();
+    drawBonusStar(X, Y, R, mini ? 0 : Math.sin(G.time * 1.1 + i) * 0.1);
+  });
+}
+
+function drawScene() {
+  drawSky(Math.pow(cam.s / G.lv.sOver, 0.13), false);
+
+  ctx.save();
+  if (G.shake > 0) ctx.translate(rnd(-1, 1) * G.shake, rnd(-1, 1) * G.shake);
+
+  // vạch độ cao
+  ctx.setLineDash([14, 14]); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(170,195,255,0.16)';
+  const topY = (GY + 40) / cam.s;
+  for (let a = 500; a < topY; a += 500) {
+    const y = sy(a);
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    text(a + ' m', 1056, y - 18, 24, 'rgba(190,210,255,0.5)', 'right', 600);
+  }
+  ctx.setLineDash([]);
+
+  drawSkyObjects(false);
+  if (!G.starGone) drawGoalStar(0.5);
+
+  // vệt bay
+  if (G.trail.length > 1) {
+    ctx.setLineDash([6, 12]); ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(190,215,255,0.5)'; ctx.lineCap = 'round';
+    ctx.beginPath();
+    G.trail.forEach((p, i) => i ? ctx.lineTo(sx(p.x), sy(p.y)) : ctx.moveTo(sx(p.x), sy(p.y)));
+    ctx.stroke(); ctx.setLineDash([]); ctx.lineCap = 'butt';
+  }
+
+  drawParticles('smoke');
+  drawStand();
+
+  const sim = G.sim;
+  if (G.state === 'flight' && sim) {
+    for (const d of sim.debris) {
+      if (d.kind === 'seg') frame(d.x, d.y, d.th, () => drawSegment(d.stage, G.lv.segs[d.stage].h / 2, [], false, Object.assign({}, G.lv.segs[d.stage], { topHw: G.lv.segs[d.stage].hw })));
+    }
+    for (const d of sim.debris) {
+      if (d.kind === 'nose') frame(d.x, d.y, d.th, () => drawNose(C.NOSE_H * 0.4, 1));
+    }
+    for (const d of sim.debris) {
+      if (d.kind === 'eng') frame(d.x, d.y, d.th, () => drawEngine(d.type, 0, 0, false, 0, d.conn && !d.face ? (d.side === 'L' ? -1 : 1) : 0, d.fired));
+      else if (d.kind === 'chunk') drawRock(sx(d.x), sy(d.y), d.r * cam.s, d.seed, d.th);
+    }
+    const gone = sim.exploded || (sim.dead && (sim.result === 'win' || sim.reason === 'lost'));
+    if (!gone) {
+      const o = simOrigin(sim);
+      drawRocket(o.x, o.y, sim.th, sim.cur, sim.loadout, sim.firing && G.launchDelay <= 0 ? sim.fire : -1);
+    }
+  } else {
+    drawRestingRocket();
+  }
+  if (G.state === 'flight' && sim) {
+    for (const s of sim.shots) {
+      ctx.save(); ctx.translate(sx(s.x), sy(s.y)); ctx.rotate(Math.atan2(s.vx, s.vy));
+      const k = Math.max(cam.s * 1.7, 1.25); ctx.scale(k, k);
+      drawMissileBody(true);
+      ctx.restore();
+    }
+  }
+  drawParticles('spark');
+  ctx.restore();
+
+  drawGround(H - GY);
+}
+
+// ---------- Lớp giao diện ----------
+function drawBuildOverlay() {
+  if (G.state !== 'build') return;
+  const k = ease(cam.t);
+  const s = cam.s, lv = G.lv;
+  const dragPos = G.drag && G.drag.moved ? dragEnginePos() : null;
+  const hot = dragPos ? nearestSlot(dragPos.x, dragPos.y, 150) : null;
+  const pulse = 0.5 + 0.5 * Math.sin(G.time * 4);
+  const picking = G.drag || G.selected >= 0;
+
+  for (const slot of G.slots) {
+    if (slot.item >= 0 && slot !== hot) continue;
+    let p, gw, gh;
+    if (slot.item >= 0) {
+      const e = ENGINES[G.items[slot.item].type];
+      p = engineScreen(G.items[slot.item]); gw = (e.w + 4) * s; gh = (e.h + 4) * s;
+    } else {
+      p = slotScreen(slot); gw = 24 * s; gh = 66 * s;
+    }
+    ctx.save();
+    ctx.globalAlpha = k;
+    if (slot === hot) {
+      ctx.fillStyle = 'rgba(60,220,120,0.4)'; rr(p.x - gw / 2 - 8, p.y - gh / 2 - 8, gw + 16, gh + 16, 14); ctx.fill();
+      ctx.strokeStyle = '#3fe08a'; ctx.lineWidth = 6; ctx.setLineDash([]);
+    } else {
+      // chốt trên mặt thân nằm trên nền sáng, chốt bên hông nằm trên nền trời tối
+      const c = slot.face ? '205,40,34' : '255,130,120';
+      ctx.strokeStyle = 'rgba(' + c + ',' + ((picking ? 0.6 : 0.4) + (picking ? 0.4 : 0.25) * pulse).toFixed(3) + ')';
+      ctx.lineWidth = 4; ctx.setLineDash([12, 9]);
+    }
+    rr(p.x - gw / 2, p.y - gh / 2, gw, gh, 10); ctx.stroke();
+    ctx.restore();
+  }
+
+  // Tổng lực từng bên của mỗi tầng: lực càng lớn thì chữ càng to và càng ngả đỏ
+  let ext = 0;
+  for (const sg of lv.segs) ext = Math.max(ext, sg.hw + 6);
+  for (const sl of G.slots) if (!sl.face) ext = Math.max(ext, sl.edge + 28);
+  ctx.save(); ctx.globalAlpha = k;
+  const lo = currentLoadout(false);
+  for (let i = 0; i < lv.stages; i++) {
+    const sg = lv.segs[i], st = stageStats(lo[i], 1);
+    const y = sy(C.STAND_H + sg.y0 + sg.h / 2);
+    for (const side of ['L', 'R']) {
+      if (!G.slots.some(sl => sl.stage === i && sl.side === side)) continue;   // bên không có chốt thì không cần số
+      const v = side === 'L' ? st.pl : st.pr, f = clamp(v / 9, 0, 1);
+      const size = 46 + 54 * f;
+      const col = v === 0 ? '#7f8aa3' : 'rgb(' + Math.round(232 + 23 * f) + ',' + Math.round(238 - 164 * f) + ',' + Math.round(246 - 190 * f) + ')';
+      const x = side === 'L' ? Math.max(70, CX - s * (ext + 14)) : Math.min(W - 70, CX + s * (ext + 14));
+      text(String(v), x, y + size * 0.04, size, col, side === 'L' ? 'right' : 'left', 800);
+    }
+  }
+  ctx.restore();
+}
+
+function drawButton(r, label, bg, shadow, fg, size, dx) {
+  ctx.save();
+  ctx.translate(dx || 0, 0);
+  rr(r.x, r.y + 8, r.w, r.h, r.h / 2); ctx.fillStyle = shadow; ctx.fill();
+  rr(r.x, r.y, r.w, r.h, r.h / 2); ctx.fillStyle = bg; ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.22)'; rr(r.x + 14, r.y + 8, r.w - 28, r.h * 0.34, r.h * 0.17); ctx.fill();
+  text(label, r.x + r.w / 2, r.y + r.h / 2 + 4, size || 52, fg || '#fff', 'center', 800);
+  ctx.restore();
+}
+
+function drawTray() {
+  rr(TRAY.x, TRAY.y, TRAY.w, TRAY.h, 22);
+  const fg = ctx.createLinearGradient(0, TRAY.y, 0, TRAY.y + TRAY.h); fg.addColorStop(0, '#5a5f8c'); fg.addColorStop(1, '#383c62');
+  ctx.fillStyle = fg; ctx.fill();
+  rr(TRAY.x + 12, TRAY.y + 12, TRAY.w - 24, TRAY.h - 24, 14); ctx.fillStyle = '#171a35'; ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.stroke();
+  const tl = trayLayout();
+  G.items.forEach((it, i) => {
+    const pos = trayPos(i), cx = pos.x;
+    const dragging = G.drag && G.drag.item === i;
+    const used = it.slot || it.anim || (dragging && (G.drag.moved || !G.drag.fromTray));
+    if (G.selected === i) {
+      rr(cx - tl.cellW / 2 + 5, tl.y + 5, tl.cellW - 10, tl.h - 10, 14);
+      ctx.fillStyle = 'rgba(255,194,71,0.16)'; ctx.fill(); ctx.strokeStyle = '#ffc247'; ctx.lineWidth = 5; ctx.stroke();
+    }
+    ctx.save();
+    ctx.globalAlpha = used ? 0.14 : 1;
+    ctx.translate(cx, pos.y);
+    ctx.scale(TRAY_ES, TRAY_ES);
+    drawEngine(it.type, 0, 0, false, i, it.conn ? 1 : 0);
+    ctx.restore();
+  });
+  if (G.state === 'flight') { rr(TRAY.x, TRAY.y, TRAY.w, TRAY.h, 22); ctx.fillStyle = 'rgba(18,15,38,0.55)'; ctx.fill(); }
+}
+
+function drawHud() {
+  const lv = G.lv;
+  // nút Phóng / Lắp lại
+  const dx = G.runShake > 0 ? Math.sin(G.time * 70) * 10 * (G.runShake / 0.4) : 0;
+  if (G.state === 'flight') drawButton(RUN, 'LẮP LẠI', '#5b6b82', '#3c485a', '#fff', 46);
+  if (G.state === 'build') {
+    ctx.save(); ctx.globalAlpha = ease(cam.t);
+    drawButton(RUN, 'PHÓNG', '#27b35f', '#177a3f', '#fff', 56, dx);
+    drawButton(CLEAR, '', '#eef1f5', '#aab2bd');
+    {
+      // icon làm lại: mũi tên vòng tròn
+      const cx = CLEAR.x + CLEAR.w / 2, cy = CLEAR.y + CLEAR.h / 2 + 2, R = 22, a0 = -Math.PI * 0.5 + 0.55, a1 = a0 + Math.PI * 2 - 1.1;
+      ctx.save();
+      ctx.strokeStyle = '#374151'; ctx.fillStyle = '#374151'; ctx.lineWidth = 8; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(cx, cy, R, a0, a1); ctx.stroke();
+      const hx = cx + Math.cos(a0) * R, hy = cy + Math.sin(a0) * R;      // đầu mũi tên ở điểm bắt đầu cung, chỉ ngược chiều kim đồng hồ
+      ctx.translate(hx, hy); ctx.rotate(a0 - Math.PI / 2 + 0.25);
+      ctx.beginPath(); ctx.moveTo(15, 0); ctx.lineTo(-9, -15); ctx.lineTo(-9, 15); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+    drawButton(PEEK, '', '#3d8bd9', '#2563a8', '#fff', 40);
+    const mx = PEEK.x + PEEK.w / 2 - 6, my = PEEK.y + PEEK.h / 2 - 5;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 8; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(mx, my, 19, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(mx + 15, my + 15); ctx.lineTo(mx + 30, my + 30); ctx.stroke();
+    ctx.lineCap = 'butt';
+    ctx.restore();
+  }
+  drawTray();
+
+  // chọn màn
+  rr(NAV_PREV.x, NAV_PREV.y, NAV_NEXT.x + NAV_NEXT.w - NAV_PREV.x, 84, 42); ctx.fillStyle = 'rgba(255,255,255,0.86)'; ctx.fill();
+  text('‹', NAV_PREV.x + 42, NAV_PREV.y + 38, 64, G.levelIdx > 0 ? '#374151' : '#c5cbd3', 'center', 800);
+  text('›', NAV_NEXT.x + 42, NAV_NEXT.y + 38, 64, G.levelIdx < LEVELS.length - 1 ? '#374151' : '#c5cbd3', 'center', 800);
+  text('Màn ' + (G.levelIdx + 1) + '/' + LEVELS.length, (NAV_PREV.x + NAV_NEXT.x + NAV_NEXT.w) / 2, NAV_PREV.y + 46, 38, '#1f2937', 'center', 800);
+
+  {
+    // số sao tốt nhất đã đạt ở màn này: các sao phụ trước, sao vàng ở cuối
+    const nb = lv.bonus.length, total = 1 + nb, best = G.best[G.levelIdx] || 0;
+    for (let i = 0; i < total; i++) {
+      const X = NAV_PREV.x + 159 + (i - (total - 1) / 2) * 34, Y = NAV_PREV.y + 104, main = i === nb;
+      const have = main ? best >= 1 : best - 1 > i;
+      if (have && main) drawStar(X, Y, 15, 0);
+      else if (have) drawBonusStar(X, Y, 13, 0);
+      else { ctx.save(); ctx.globalAlpha = 0.55; drawBonusStar(X, Y, 13, 0); ctx.restore(); ctx.fillStyle = 'rgba(8,10,30,0.62)'; ctx.beginPath(); ctx.arc(X, Y, 9, 0, 7); ctx.fill(); }
+    }
+  }
+  if (G.state === 'build') {
+    const k = ease(cam.t);
+    ctx.save(); ctx.globalAlpha = k;
+    // nhắc độ cao ngôi sao (đang ở ngoài khung hình)
+    const sxo = lv.starX || 0;
+    const info = 'cao ' + lv.starH + ' m' + (sxo ? ' · lệch ' + (sxo > 0 ? 'phải ' : 'trái ') + Math.abs(sxo) + ' m' : '');
+    ctx.font = '800 26px ' + FONT;
+    const iw = ctx.measureText(info).width, pw = iw + 86, pcx = 592;
+    rr(pcx - pw / 2, 40, pw, 72, 36); ctx.fillStyle = 'rgba(255,255,255,0.86)'; ctx.fill();
+    drawStar(pcx - pw / 2 + 40, 76, 22, 0);
+    text(info, pcx - pw / 2 + 68, 80, 26, '#1f2937', 'left', 800);
+    ctx.restore();
+  }
+
+  if (G.state === 'intro') {
+    const a = 0.72 + 0.28 * Math.sin(G.time * 3.4);
+    ctx.save(); ctx.globalAlpha = a;
+    // nằm đúng chỗ nút Phóng (lúc zoom ra nút này ẩn), để bầu trời trống cho người chơi xem màn
+    rr(CX - 290, RUN.y + 6, 580, 92, 46); ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.fill();
+    text(G.peek ? 'Chạm để lắp tiếp' : 'Chạm để lắp tên lửa', CX, RUN.y + 55, 42, '#1f2937', 'center', 800);
+    ctx.restore();
+  }
+
+  if (G.toast) {
+    const a = clamp(G.toast.t / 0.3, 0, 1);
+    ctx.save(); ctx.globalAlpha = a;
+    rr(CX - 330, 1290, 660, 84, 42); ctx.fillStyle = 'rgba(255,255,255,0.95)'; ctx.fill();
+    text(G.toast.text, CX, 1336, 38, '#1f2937', 'center', 800);
+    ctx.restore();
+  }
+}
+
+// Bản đồ nhỏ góc trên phải: cảnh tổng thể (mặt đất, tên lửa, ngôi sao) trong lúc đang zoom vào lắp ráp
+function drawMiniMap() {
+  if (G.state !== 'build') return;
+  const k = MINI.w / W, lv = G.lv;
+  ctx.save();
+  ctx.globalAlpha = ease(cam.t);
+  rr(MINI.x - 6, MINI.y - 6, MINI.w + 12, MINI.h + 12, 20); ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.fill();
+  rr(MINI.x, MINI.y, MINI.w, MINI.h, 14); ctx.clip();
+  ctx.translate(MINI.x, MINI.y); ctx.scale(k, k);
+  const keep = cam.s, keepOx = cam.ox; cam.s = lv.sOver; cam.ox = lv.viewCx;   // vẽ lại đúng như lúc zoom ra
+  drawSky(1, true);
+  ctx.setLineDash([24, 24]); ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(170,195,255,0.25)';
+  for (let a = 500; a < (GY + 40) / cam.s; a += 500) { ctx.beginPath(); ctx.moveTo(0, sy(a)); ctx.lineTo(W, sy(a)); ctx.stroke(); }
+  ctx.setLineDash([]);
+  const X = sx(lv.starX || 0), Y = sy(lv.starH);
+  const gl = ctx.createRadialGradient(X, Y, 10, X, Y, 150);
+  gl.addColorStop(0, 'rgba(255,214,64,0.6)'); gl.addColorStop(1, 'rgba(255,214,64,0)');
+  ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(X, Y, 150, 0, 7); ctx.fill();
+  drawSkyObjects(true);
+  drawStar(X, Y, 62, 0);
+  drawStand();
+  drawRestingRocket();
+  ctx.fillStyle = '#2b2352'; ctx.fillRect(0, GY, W, MINI.h / k - GY + 2);
+  ctx.fillStyle = '#9d8be6'; ctx.fillRect(0, GY, W, 12);
+  cam.s = keep; cam.ox = keepOx;
+  ctx.restore();
+}
+
+function drawLooseEngine(it, x, y, s, shadow) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (shadow) { ctx.fillStyle = 'rgba(0,0,0,0.14)'; ctx.beginPath(); ctx.ellipse(8, ENGINES[it.type].h * s / 2 + 10, 34, 9, 0, 0, 7); ctx.fill(); }
+  ctx.scale(s, s);
+  drawEngine(it.type, 0, 0, false, 0, connDir(it));
+  ctx.restore();
+}
+// Động cơ đang bay về khay (hoặc bay tới chốt)
+function drawFlying() {
+  G.items.forEach((it, i) => {
+    const a = it.anim;
+    if (!a) return;
+    const to = it.slot ? engineScreen(it) : trayPos(i);
+    const k = 1 - Math.pow(1 - clamp(a.t, 0, 1), 3);
+    const arc = it.slot ? 0 : Math.sin(Math.PI * k) * 60;   // bay về khay theo đường hơi vồng lên
+    drawLooseEngine(it, a.x + (to.x - a.x) * k, a.y + (to.y - a.y) * k - arc, a.s + (to.s - a.s) * k, false);
+  });
+}
+function drawDrag() {
+  const d = G.drag;
+  if (!d || (d.fromTray && !d.moved)) return;
+  const p = dragEnginePos();
+  drawLooseEngine(G.items[d.item], p.x, p.y, p.s, d.moved);
+}
+
+const FAIL_TEXT = {
+  crash: ['Rơi xuống đất rồi!', 'Tên lửa bay lệch khỏi ngôi sao.'],
+  lost: ['Bay lạc mất rồi!', 'Tên lửa bay cong ra khỏi khung hình.'],
+  nolift: ['Không nhấc nổi!', 'Lực đẩy chưa đủ để rời bệ.'],
+  rock: ['Đâm vào thiên thạch!', 'Thử đổi hướng bay để né nó.']
+};
+function drawCard() {
+  if (!cardVisible()) return;
+  const sim = G.sim, win = sim.result === 'win', nb = G.lv.bonus.length;
+  const t = clamp(G.cardT / 0.25, 0, 1), k = 1 - Math.pow(1 - t, 3);
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,10,26,' + (0.45 * k).toFixed(3) + ')'; ctx.fillRect(0, 0, W, H);
+  ctx.translate(CX, CARD.y + CARD.h / 2); ctx.scale(0.85 + 0.15 * k, 0.85 + 0.15 * k); ctx.translate(-CX, -(CARD.y + CARD.h / 2));
+  ctx.globalAlpha = k;
+  rr(CARD.x, CARD.y + 10, CARD.w, CARD.h, 44); ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fill();
+  rr(CARD.x, CARD.y, CARD.w, CARD.h, 44); ctx.fillStyle = '#fff'; ctx.fill();
+  let title, sub, btn;
+  if (win) {
+    // hàng sao theo đúng thứ tự trên đường bay: các sao phụ trước, sao vàng là ngôi cuối cùng
+    const total = 1 + nb, got = G.rating;
+    const xs = []; let w = 0;
+    for (let i = 0; i < total; i++) { const R = i === nb ? 78 : 54; xs.push([w + R, R]); w += R * 2 + 34; }
+    w -= 34;
+    for (let i = 0; i < total; i++) {
+      const X = CX - w / 2 + xs[i][0], R = xs[i][1], main = i === nb, Y = CARD.y + (main ? 8 : 26);
+      const have = main || sim.bonus[i].got;
+      const pop = clamp((G.cardT - 0.15 - i * 0.18) / 0.2, 0, 1), rot = Math.sin(G.time * 2 + i) * 0.1;
+      if (have && main) drawStar(X, Y, R * (0.6 + 0.4 * pop), rot);
+      else if (have) drawBonusStar(X, Y, R * (0.6 + 0.4 * pop), rot);
+      else { ctx.save(); ctx.globalAlpha = k * 0.9; drawBonusStar(X, Y, R, 0); ctx.restore(); ctx.save(); ctx.globalAlpha = k * 0.78; ctx.fillStyle = '#e5e7eb'; ctx.beginPath(); ctx.arc(X, Y, R * 1.05, 0, 7); ctx.fill(); ctx.restore(); }
+    }
+    title = nb && got === total ? 'Tuyệt vời!' : 'Chạm sao rồi!';
+    sub = nb ? (got === total ? 'Ăn trọn ' + nb + ' sao phụ.' : 'Ăn được ' + (got - 1) + '/' + nb + ' sao phụ. Thử cách lắp khác xem!')
+             : (G.levelIdx < LEVELS.length - 1 ? 'Tên lửa đã tới đích.' : 'Bạn đã qua hết các màn thử nghiệm.');
+    btn = G.levelIdx < LEVELS.length - 1 ? 'MÀN TIẾP' : 'CHƠI LẠI';
+  } else {
+    if (sim.reason === 'fuel') {
+      const gap = Math.max(10, Math.round(sim.minD / 10) * 10);
+      title = 'Hết đà rồi!';
+      sub = 'Lúc gần nhất còn cách ngôi sao khoảng ' + gap + ' m.';
+    } else { title = FAIL_TEXT[sim.reason][0]; sub = FAIL_TEXT[sim.reason][1]; }
+    btn = 'LẮP LẠI';
+  }
+  text(title, CX, CARD.y + (win ? 150 : 110), 66, '#1f2937', 'center', 800);
+  text(sub, CX, CARD.y + (win ? 218 : 186), 32, '#6b7280', 'center', 600);
+  drawButton(CARD_BTN, btn, win ? '#27b35f' : '#f08a24', win ? '#177a3f' : '#b55f0c', '#fff', 48);
+  if (win && nb && G.rating < 1 + nb) {
+    // chưa đủ sao: cho phép lắp lại ngay từ bảng này
+    text('LẮP LẠI', CX, CARD.y + CARD.h + 62, 40, '#ffffff', 'center', 800);
+  }
+  ctx.restore();
+}
+
+function render() {
+  ctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  drawScene();
+  drawBuildOverlay();
+  drawHud();
+  drawMiniMap();
+  drawFlying();
+  drawDrag();
+  drawCard();
+}
+
+// ---------- Vòng lặp ----------
+function resize() {
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  const cw = Math.max(1, Math.floor(W * k)), ch = Math.max(1, Math.floor(H * k));
+  canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px';
+  const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+  canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr);
+  viewScale = canvas.width / W;
+}
+addEventListener('resize', resize);
+
+let lastTs = 0;
+function tick(ts) {
+  const dt = Math.min(0.05, (ts - lastTs) / 1000 || 0);
+  lastTs = ts;
+  requestAnimationFrame(tick);   // đặt lịch trước để một lỗi lẻ không làm đứng cả game
+  update(dt);
+  render();
+}
+
+function start(data) {
+  let lvl = 0;
+  try { lvl = parseInt(localStorage.getItem('lap-ten-lua-level') || '0', 10) || 0; } catch (e) {}
+  try { G.best = JSON.parse(localStorage.getItem('lap-ten-lua-best-v4') || '{}') || {}; } catch (e) { G.best = {}; }
+  if (data && typeof data.level === 'number') lvl = data.level;
+  loadLevel(lvl, data && data.placed);
+  if (G.items.some(it => it.slot)) { G.state = 'build'; cam.s = cam.from = cam.to = G.lv.sBuild; cam.ox = cam.oxFrom = cam.oxTo = 0; cam.t = 1; }
+  resize();
+  requestAnimationFrame(tick);
+}
+// Giữ lại màn đang chơi và các động cơ đã gắn khi trang được tải lại
+const hot = window.claude && window.claude.hot;
+if (hot && hot.snapshot) hot.snapshot(() => ({ level: G.levelIdx, placed: G.items.map(it => it.slot ? [it.slot.stage, it.slot.col, it.slot.depth] : null) }));
+if (hot && hot.ready) hot.ready(start); else start((hot && hot.data) || {});
+if (document.fonts && document.fonts.load) { document.fonts.load('800 40px "Baloo 2"'); document.fonts.load('600 30px "Baloo 2"'); }
+</script>
+</body>
+</html>
